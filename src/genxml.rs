@@ -440,6 +440,48 @@ mod tests {
     }
 
     #[test]
+    fn reference_branch_loop() {
+        // Captured from the reference ring: the per-slot loop counter.
+        let g = GenXml::load();
+        let branch = g
+            .pack(
+                "CS BRANCH",
+                &[
+                    ("Offset", Value::Num(3)),
+                    ("Condition", Value::Name("Nequal")),
+                    ("Value", Value::Num(69)),
+                ],
+            )
+            .unwrap();
+        let add = g
+            .pack(
+                "CS ADD_IMM32",
+                &[
+                    ("Immediate", Value::Num(((-3i64) as u64) & 0xffff_ffff)),
+                    ("Source", Value::Num(68)),
+                    ("Destination", Value::Num(69)),
+                ],
+            )
+            .unwrap();
+        let to_u64 = |w: &[u32]| (w[0] as u64) | ((w[1] as u64) << 32);
+        assert_eq!(to_u64(&branch), 0x16004500_30000003u64);
+        assert_eq!(to_u64(&add), 0x10454400_fffffffd);
+
+        // And the loop-back branch to the start of the stream.
+        let back = g
+            .pack(
+                "CS BRANCH",
+                &[
+                    ("Offset", Value::Num(0x13)),
+                    ("Condition", Value::Name("Always")),
+                    ("Value", Value::Num(0)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(to_u64(&back), 0x16000000_60000013);
+    }
+
+    #[test]
     fn reference_load_store_multiple() {
         // Captured from the reference ring: register-window accesses that read
         // from and write to the subqueue context pointer in r90:91.
