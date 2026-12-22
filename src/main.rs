@@ -850,6 +850,253 @@ fn fragtest() -> io::Result<()> {
     }
 }
 
+
+fn write_words(dev: &Device, words: &[u32]) -> io::Result<(*mut u8, u64)> {
+    let size = words.len() * 4;
+    let (ptr, va) = dev.alloc_map(size)?;
+    unsafe {
+        let dst = slice::from_raw_parts_mut(ptr, size);
+        for (i, w) in words.iter().enumerate() {
+            dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        cache_clean(ptr, size);
+    }
+    Ok((ptr, va))
+}
+
+fn alloc_exec(dev: &Device, size: usize) -> io::Result<(*mut u8, u64)> {
+    let ps = page_size();
+    let pages = size.div_ceil(ps) as u64;
+    let mut alloc = MemAlloc {
+        va_pages: pages,
+        commit_pages: pages,
+        extension: 0,
+        flags: MEM_PROT_CPU_RD | MEM_PROT_CPU_WR | MEM_PROT_GPU_RD | MEM_PROT_GPU_EX,
+    };
+    dev.ioctl(MEM_ALLOC, &mut alloc)?;
+    let gpu_va = alloc.out_gpu_va();
+    let ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            (pages as usize) * ps,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            gpu_va as libc::off_t,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((ptr as *mut u8, gpu_va))
+}
+
+/// Milestone 4: submit a fullscreen fragment job (NOP.end shader).
+fn rendertest() -> io::Result<()> {
+    let dev = handshake()?;
+    let g = genxml::GenXml::load();
+    let ps = page_size();
+    let err = |e: String| io::Error::new(io::ErrorKind::Other, e);
+
+    let (w, h) = (256u32, 256u32);
+    let rt_size = (w * h * 4) as usize;
+    let (rt_ptr, rt_va) = dev.alloc_map(rt_size)?;
+    unsafe { std::ptr::write_bytes(rt_ptr, 0, rt_size) };
+    println!("render target: va 0x{rt_va:x}");
+
+    let rt = frag::RenderTarget {
+        base: rt_va,
+        row_stride: w * 4,
+        surface_stride: w * h * 4,
+    };
+    let fbd_words = frag::build_fbd(&g, w, h, &rt).map_err(err)?;
+    let (fbd_ptr, fbd_va) = write_words(&dev, &fbd_words)?;
+    println!("FBD: va 0x{fbd_va:x}");
+
+    // Executable shader: NOP with flow=end.
+    let _ = dev.mem_exec_init((4u64 << 30) / ps as u64);
+    let (sh_ptr, sh_va) = alloc_exec(&dev, ps)?;
+    let asmb = asm::Assembler::new();
+    let nop_end = asmb
+        .encode("NOP", None, &[("flow", asm::Value::Name("end"))])
+        .map_err(|e| err(e.0))?;
+    unsafe {
+        std::ptr::write_bytes(sh_ptr, 0, ps);
+        (sh_ptr as *mut u64).write_unaligned(nop_end);
+        cache_clean(sh_ptr, 8);
+    }
+    println!("shader: va 0x{sh_va:x} NOP.end=0x{nop_end:x}");
+
+    // Draw descriptor: zeros except the Shader Environment at word 16.
+    let mut dcd = vec![0u32; 32];
+    let se = g
+        .pack(
+            "Shader Environment",
+            &[
+                ("Attribute offset", genxml::Value::Num(0)),
+                ("FAU count", genxml::Value::Num(0)),
+                ("Resources", genxml::Value::Num(0)),
+                ("Shader", genxml::Value::Num(sh_va)),
+                ("Thread storage", genxml::Value::Num(0)),
+                ("FAU", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    dcd[16..16 + se.len()].copy_from_slice(&se);
+    let (dcd_ptr, dcd_va) = write_words(&dev, &dcd)?;
+    println!("DCD: va 0x{dcd_va:x}");
+
+    // Command stream.
+    let ring_size = 64 * 1024;
+    let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
+    unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+    let mut group = CsGroupCreate {
+        tiler_mask: 1,
+        fragment_mask: !0u64,
+        compute_mask: !0u64,
+        cs_min: 1,
+        priority: 0,
+        tiler_max: 1,
+        fragment_max: 64,
+        compute_max: 64,
+        csi_handlers: 0,
+        ..Default::default()
+    };
+    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+    let group_handle = (group.tiler_mask & 0xff) as u8;
+    let mut reg = CsQueueRegister {
+        buffer_gpu_addr: ring_va,
+        buffer_size: ring_size as u32,
+        priority: 0,
+        padding: [0; 3],
+    };
+    dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+    let mut bind = CsQueueBind {
+        buffer_gpu_addr: ring_va,
+        group_handle,
+        csi_index: 0,
+        padding: [0; 6],
+    };
+    dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+    let user_io_handle = bind.buffer_gpu_addr;
+    let user_io_size = CS_USER_IO_PAGES * ps;
+    let user_io = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            user_io_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            user_io_handle as libc::off_t,
+        ) as *mut u8
+    };
+    if user_io == libc::MAP_FAILED as *mut u8 {
+        return Err(io::Error::last_os_error());
+    }
+    let input = unsafe { user_io.add(ps) };
+    let output = unsafe { user_io.add(2 * ps) };
+
+    let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+
+    let req = g
+        .pack(
+            "CS REQ_RESOURCE",
+            &[
+                ("Compute", genxml::Value::Num(0)),
+                ("Fragment", genxml::Value::Num(0)),
+                ("Tiler", genxml::Value::Num(1)),
+                ("IDVS", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    let run = g
+        .pack(
+            "CS RUN_FULLSCREEN",
+            &[
+                ("Flags Override", genxml::Value::Num(0)),
+                ("DCD", genxml::Value::Num(8)),
+            ],
+        )
+        .map_err(err)?;
+
+    let mut stream: Vec<u8> = Vec::new();
+    let mut push = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+    push(&mut stream, move48(40, fbd_va));
+    push(&mut stream, move32(41, 0));
+    push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
+    push(&mut stream, move32(43, (w - 1) | ((h - 1) << 16))); // bbox max
+    push(&mut stream, move48(8, dcd_va));
+    push(&mut stream, move32(9, 0));
+    for word in &req {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let finish_tiling = g
+        .pack("CS FINISH_TILING", &[])
+        .map_err(err)?;
+    for word in &finish_tiling {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in &run {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    push(&mut stream, move48(8, done_va));
+    push(&mut stream, move32(9, 0));
+    push(&mut stream, move32(10, 1));
+    push(&mut stream, sync_add32(0, 10, 8));
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr, stream.len());
+        cache_clean(ring_ptr, stream.len());
+    }
+    let cmd_len = stream.len() as u64;
+    println!("submitting {cmd_len} bytes: FBD SR40, bbox, DCD, REQ_RESOURCE tiler, RUN_FULLSCREEN, SYNC_ADD");
+    unsafe {
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut kick = CsQueueKick {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+
+    let done = unsafe { slice::from_raw_parts(done_ptr, ps) };
+    let mut seen = 0u32;
+    for _ in 0..300 {
+        unsafe { cache_invalidate(done_ptr, 4) };
+        seen = done[0] as u32;
+        if seen != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let extract = unsafe {
+        cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+        (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+    };
+    println!("completion sync: done={seen} extract={extract}/{cmd_len}");
+
+    unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
+    let mut term = CsQueueTerminate { buffer_gpu_addr: ring_va };
+    dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
+    let mut group_term = CsGroupTerminate { group_handle, padding: [0; 7] };
+    dev.ioctl(CS_GROUP_TERMINATE, &mut group_term)?;
+    unsafe {
+        libc::munmap(ring_ptr as *mut libc::c_void, ring_size);
+        libc::munmap(fbd_ptr as *mut libc::c_void, fbd_words.len() * 4);
+        libc::munmap(dcd_ptr as *mut libc::c_void, 32 * 4);
+        libc::munmap(done_ptr as *mut libc::c_void, ps);
+        libc::munmap(sh_ptr as *mut libc::c_void, ps);
+        libc::munmap(rt_ptr as *mut libc::c_void, rt_size);
+    }
+    if seen != 0 {
+        println!("rendertest submitted");
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::TimedOut, "fragment job did not complete"))
+    }
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -860,6 +1107,7 @@ fn main() {
         "exectest" => exectest(),
         "heaptest" => heaptest(),
         "fragtest" => fragtest(),
+        "rendertest" => rendertest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
         other => {
