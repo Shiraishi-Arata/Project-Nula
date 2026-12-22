@@ -134,9 +134,36 @@ pub fn build_tiler_context(
     )
 }
 
+/// Build a blend descriptor that just writes the source colour (opaque).
+pub fn build_blend(g: &GenXml) -> Result<Vec<u32>, String> {
+    g.pack_with_zero_defaults(
+        "Blend",
+        &[
+            ("Load Destination", Value::Num(0)),
+            ("Alpha To One", Value::Num(0)),
+            ("Enable", Value::Num(1)),
+            ("sRGB", Value::Num(0)),
+            ("Round to FB precision", Value::Num(0)),
+            ("Blend Constant", Value::Num(0)),
+            ("Equation.RGB.A", Value::Name("Src")),
+            ("Internal.Mode", Value::Name("Opaque")),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blend_descriptor() {
+        let g = GenXml::load();
+        let words = build_blend(&g).unwrap();
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0] & (1 << 9), 1 << 9); // Enable
+        assert_eq!(words[2] & 0x3, 1); // Internal.Mode = Opaque
+        assert_eq!(words[1] & 0x3, 2); // Equation.RGB.A = Src
+    }
 
     #[test]
     fn tiler_context_layout() {
