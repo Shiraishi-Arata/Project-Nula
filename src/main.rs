@@ -789,6 +789,67 @@ fn asmtest() -> io::Result<()> {
     Ok(())
 }
 
+
+/// Milestone 3d: build a real FBD on the device and read it back.
+fn fragtest() -> io::Result<()> {
+    let dev = handshake()?;
+    let g = genxml::GenXml::load();
+    let (width, height) = (256u32, 256u32);
+
+    let rt_size = (width * height * 4) as usize;
+    let (rt_ptr, rt_va) = dev.alloc_map(rt_size)?;
+    unsafe { std::ptr::write_bytes(rt_ptr, 0, rt_size) };
+    println!("render target: va 0x{rt_va:x}, {width}x{height}, {rt_size} bytes");
+
+    let rt = frag::RenderTarget {
+        base: rt_va,
+        row_stride: width * 4,
+        surface_stride: width * height * 4,
+    };
+    let words = frag::build_fbd(&g, width, height, &rt)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let fbd_size = words.len() * 4;
+
+    let (fbd_ptr, fbd_va) = dev.alloc_map(fbd_size)?;
+    unsafe {
+        let dst = slice::from_raw_parts_mut(fbd_ptr, fbd_size);
+        for (i, w) in words.iter().enumerate() {
+            dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        cache_clean(fbd_ptr, fbd_size);
+    }
+    println!("FBD: va 0x{fbd_va:x}, {fbd_size} bytes");
+
+    // Read the descriptor back the way the GPU would see it.
+    let back = unsafe { slice::from_raw_parts(fbd_ptr, fbd_size) };
+    let word = |i: usize| u32::from_le_bytes(back[i * 4..i * 4 + 4].try_into().unwrap());
+    let rt_off = frag::FBD_HEADER_WORDS;
+    let rt_base = word(rt_off + 8) as u64 | ((word(rt_off + 9) as u64) << 32);
+    println!(
+        "read-back: width-1={} height-1={} rt_count-1={} rt_base=0x{:x} row_stride={}",
+        word(8) & 0xffff,
+        (word(8) >> 16) & 0xffff,
+        (word(11) >> 19) & 0xf,
+        rt_base,
+        word(rt_off + 10),
+    );
+    let ok = word(8) & 0xffff == width - 1
+        && (word(8) >> 16) & 0xffff == height - 1
+        && rt_base == rt_va
+        && word(rt_off + 10) == width * 4;
+
+    unsafe {
+        libc::munmap(fbd_ptr as *mut libc::c_void, fbd_size);
+        libc::munmap(rt_ptr as *mut libc::c_void, rt_size);
+    }
+    if ok {
+        println!("fragtest done");
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Other, "FBD read-back mismatch"))
+    }
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -798,6 +859,7 @@ fn main() {
         "waittest" => waittest(),
         "exectest" => exectest(),
         "heaptest" => heaptest(),
+        "fragtest" => fragtest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
         other => {

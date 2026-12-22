@@ -1,1 +1,1 @@
-/root/malidrv/target/aarch64-unknown-linux-gnu/release/nula: /root/malidrv/src/kbase.rs /root/malidrv/src/main.rs
+/root/malidrv/target/aarch64-unknown-linux-gnu/release/nula: /root/malidrv/isa/genxml/common.xml /root/malidrv/isa/genxml/v10.xml /root/malidrv/isa/isa-v9-v14.xml /root/malidrv/src/asm.rs /root/malidrv/src/frag.rs /root/malidrv/src/genxml.rs /root/malidrv/src/isa.rs /root/malidrv/src/kbase.rs /root/malidrv/src/main.rs
