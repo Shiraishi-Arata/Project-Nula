@@ -89,6 +89,27 @@ impl Assembler {
     }
 }
 
+impl Assembler {
+    /// Decode one instruction word into (field name, value) pairs, using the
+    /// same ISA description as the encoder.
+    pub fn decode(
+        &self,
+        name: &str,
+        variant: Option<&str>,
+        word: u64,
+    ) -> Result<Vec<(String, u64)>, AsmError> {
+        let def = self.isa.instruction(name, variant).ok_or_else(|| {
+            AsmError(format!("unknown instruction {name} {variant:?} for arch"))
+        })?;
+        let mut out = Vec::new();
+        for f in &def.fields {
+            let mask = if f.width == 64 { u64::MAX } else { (1u64 << f.width) - 1 };
+            out.push((f.name.clone(), (word >> f.pos) & mask));
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +151,20 @@ mod tests {
         assert_eq!((word >> 8) & 0xffff_ffff, 0x3f80_0000);
         assert_eq!((word >> 40) & 0x3f, 1);
         assert_eq!((word >> 59) & 0xf, 0);
+    }
+
+    #[test]
+    fn decode_nop_end_round_trips() {
+        let asm = Assembler::new();
+        let word = asm
+            .encode("NOP", None, &[("flow", Value::Name("end"))])
+            .unwrap();
+        let fields = asm.decode("NOP", None, word).unwrap();
+        let flow = fields.iter().find(|(n, _)| n == "flow").unwrap().1;
+        // flow_control_m::end
+        assert_eq!(flow, 15);
+        let dest_width = fields.iter().find(|(n, _)| n == "dest_width").unwrap().1;
+        assert_eq!(dest_width, 3); // dest_width_m::none
     }
 
     #[test]
