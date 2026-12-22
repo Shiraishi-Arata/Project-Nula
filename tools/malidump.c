@@ -1,0 +1,66 @@
+/*
+ * malidump.c - LD_PRELOAD helper that dumps a process's small mali mappings.
+ *
+ * The CS ring, the queue init stream and descriptor BOs are ordinary
+ * /dev/mali0 mappings of the owning process; dumping them from inside avoids
+ * the ptrace restriction that blocks /proc/<pid>/mem from outside.
+ */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define MAX_DUMP_SIZE (64 * 1024)
+
+static void *
+dump_thread(void *arg)
+{
+   unsigned delay = (unsigned)(uintptr_t)arg;
+   sleep(delay);
+
+   FILE *maps = fopen("/proc/self/maps", "r");
+   if (!maps)
+      return NULL;
+
+   char line[512];
+   unsigned dumped = 0;
+   while (fgets(line, sizeof(line), maps)) {
+      if (!strstr(line, "/dev/mali0"))
+         continue;
+
+      unsigned long start, end, offset;
+      char perms[8];
+      if (sscanf(line, "%lx-%lx %7s %lx", &start, &end, &perms, &offset) != 4)
+         continue;
+      if (perms[0] != 'r' || end - start > MAX_DUMP_SIZE)
+         continue;
+
+      char path[160];
+      snprintf(path, sizeof(path), "/tmp/malidump_%d_%lx_%lx.bin", getpid(),
+               offset, start);
+      int out = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+      if (out < 0)
+         continue;
+      ssize_t n = write(out, (const void *)start, end - start);
+      close(out);
+      if (n > 0)
+         dumped++;
+   }
+   fclose(maps);
+   fprintf(stderr, "malidump: %u mappings\\n", dumped);
+   return NULL;
+}
+
+__attribute__((constructor)) static void
+malidump_init(void)
+{
+   const char *delay = getenv("MALIDUMP_DELAY");
+   pthread_t t;
+   if (pthread_create(&t, NULL, dump_thread,
+                      (void *)(uintptr_t)(delay ? atoi(delay) : 6)) == 0)
+      pthread_detach(t);
+}
