@@ -321,11 +321,168 @@ fn submit() -> io::Result<()> {
     }
 }
 
+
+// ---- CSF instruction encoding (v10) ------------------------------------
+
+fn instr(word0: u64) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&word0.to_le_bytes());
+    b
+}
+
+/// MOVE48: 48-bit immediate into a register.
+fn move48(dst: u8, imm: u64) -> [u8; 16] {
+    assert!(imm < 1 << 48);
+    instr(imm | ((dst as u64) << 48) | (1 << 56))
+}
+
+/// MOVE32: 32-bit immediate into a register.
+fn move32(dst: u8, imm: u32) -> [u8; 16] {
+    instr((imm as u64) | ((dst as u64) << 48) | (2 << 56))
+}
+
+/// SYNC_ADD32: atomically add the value register to the address register.
+fn sync_add32(scope: u8, data_reg: u8, addr_reg: u8) -> [u8; 16] {
+    instr(((scope as u64) << 1)
+        | ((data_reg as u64) << 32)
+        | ((addr_reg as u64) << 40)
+        | (37 << 56))
+}
+
+/// Submit MOVE48/MOVE32/SYNC_ADD32 and watch the GPU write the target BO.
+fn synctest() -> io::Result<()> {
+    let dev = handshake()?;
+    let ps = page_size();
+
+    // Target buffer the GPU will increment.
+    let (target_ptr, target_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(target_ptr, 0, ps) };
+    let target = unsafe { slice::from_raw_parts_mut(target_ptr, ps) };
+    println!("target BO at va 0x{target_va:x}");
+
+    let ring_size = 64 * 1024;
+    let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
+    unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+
+    let mut group = CsGroupCreate {
+        tiler_mask: 1,
+        fragment_mask: !0u64,
+        compute_mask: !0u64,
+        cs_min: 1,
+        priority: 0,
+        tiler_max: 1,
+        fragment_max: 64,
+        compute_max: 64,
+        csi_handlers: 0,
+        ..Default::default()
+    };
+    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+    let group_handle = (group.tiler_mask & 0xff) as u8;
+
+    let mut reg = CsQueueRegister {
+        buffer_gpu_addr: ring_va,
+        buffer_size: ring_size as u32,
+        priority: 0,
+        padding: [0; 3],
+    };
+    dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+
+    let mut bind = CsQueueBind {
+        buffer_gpu_addr: ring_va,
+        group_handle,
+        csi_index: 0,
+        padding: [0; 6],
+    };
+    dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+    let user_io_handle = bind.buffer_gpu_addr;
+
+    let user_io_size = CS_USER_IO_PAGES * ps;
+    let user_io = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            user_io_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            user_io_handle as libc::off_t,
+        ) as *mut u8
+    };
+    if user_io == libc::MAP_FAILED as *mut u8 {
+        return Err(io::Error::last_os_error());
+    }
+    let input = unsafe { user_io.add(ps) };
+    let output = unsafe { user_io.add(2 * ps) };
+
+    // MOVE48 r8, target_va ; MOVE32 r10, 1 ; SYNC_ADD32 scope=System
+    let stream: Vec<[u8; 16]> = vec![
+        move48(8, target_va),
+        move32(10, 1),
+        sync_add32(0, 10, 8),
+    ];
+    let mut off = 0usize;
+    for ins in &stream {
+        unsafe { std::ptr::copy_nonoverlapping(ins.as_ptr(), ring_ptr.add(off), 16) };
+        off += 16;
+    }
+    unsafe { cache_clean(ring_ptr, off) };
+
+    let cmd_len = off as u64;
+    unsafe {
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut kick = CsQueueKick {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+    println!("submitted {cmd_len} bytes");
+
+    let mut seen = 0u32;
+    for _ in 0..300 {
+        unsafe { cache_invalidate(target_ptr, 4) };
+        seen = target[0] as u32;
+        if seen != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let extract = unsafe {
+        cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+        (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+    };
+    println!("target value after sync: {seen} (extract={extract})");
+    let ok = seen == 1;
+
+    unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
+    let mut term = CsQueueTerminate {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
+    let mut group_term = CsGroupTerminate {
+        group_handle,
+        padding: [0; 7],
+    };
+    dev.ioctl(CS_GROUP_TERMINATE, &mut group_term)?;
+    unsafe {
+        libc::munmap(ring_ptr as *mut libc::c_void, ring_size);
+        libc::munmap(target_ptr as *mut libc::c_void, ps);
+    }
+
+    if ok {
+        println!("synctest done");
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Other, "GPU sync write not observed"))
+    }
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
         "queue" => queue(),
         "submit" => submit(),
+        "synctest" => synctest(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
