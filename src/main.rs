@@ -717,6 +717,41 @@ fn exectest() -> io::Result<()> {
     Ok(())
 }
 
+
+/// Milestone 3b: create and destroy a kernel tiler heap.
+fn heaptest() -> io::Result<()> {
+    let dev = handshake()?;
+    // Kernel-internal allocations (tiler heaps) come from the JIT zone.
+    dev.mem_jit_init((128u64 << 30) / page_size() as u64)?;
+    println!("jit allocator initialised");
+    let (heap_va, chunk_va) = dev.tiler_heap_init(1024 * 1024, 4, 32)?;
+    println!("tiler heap: ctx va 0x{heap_va:x}, first chunk va 0x{chunk_va:x}");
+
+    // Same-process debugfs view of the heap.
+    let pid = std::process::id();
+    let ctx_root = std::path::Path::new("/sys/kernel/debug/mali0/ctx");
+    if let Ok(entries) = std::fs::read_dir(ctx_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with(&format!("{pid}_")) {
+                continue;
+            }
+            let heaps = entry.path().join("tiler_heaps");
+            if let Ok(text) = std::fs::read_to_string(&heaps) {
+                for line in text.lines().take(8) {
+                    println!("debugfs {name}: {line}");
+                }
+            }
+        }
+    }
+
+    dev.tiler_heap_term(heap_va)?;
+    println!("tiler heap terminated");
+    println!("heaptest done");
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -725,6 +760,7 @@ fn main() {
         "synctest" => synctest(),
         "waittest" => waittest(),
         "exectest" => exectest(),
+        "heaptest" => heaptest(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");

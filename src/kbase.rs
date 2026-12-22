@@ -104,6 +104,42 @@ pub struct MemExecInit {
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
+pub struct MemJitInit {
+    pub va_pages: u64,
+    pub max_allocations: u8,
+    pub trim_level: u8,
+    pub group_id: u8,
+    pub padding: [u8; 5],
+    pub phys_pages: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TilerHeapInit {
+    pub chunk_size: u32,
+    pub initial_chunks: u32,
+    pub max_chunks: u32,
+    pub target_in_flight: u16,
+    pub group_id: u8,
+    pub padding: u8,
+    pub buf_desc_va: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TilerHeapInitOut {
+    pub gpu_heap_va: u64,
+    pub first_chunk_va: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TilerHeapTerm {
+    pub gpu_heap_va: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct MemFree {
     pub gpu_addr: u64,
 }
@@ -193,6 +229,9 @@ pub const GET_GPUPROPS: u64 = iow::<GpuProps>(KBASE_IOCTL_TYPE, 3);
 pub const MEM_ALLOC: u64 = iowr::<MemAlloc>(KBASE_IOCTL_TYPE, 5);
 pub const MEM_FREE: u64 = iow::<MemFree>(KBASE_IOCTL_TYPE, 7);
 pub const MEM_EXEC_INIT: u64 = iow::<MemExecInit>(KBASE_IOCTL_TYPE, 38);
+pub const MEM_JIT_INIT: u64 = iow::<MemJitInit>(KBASE_IOCTL_TYPE, 14);
+pub const TILER_HEAP_INIT: u64 = iowr::<TilerHeapInit>(KBASE_IOCTL_TYPE, 48);
+pub const TILER_HEAP_TERM: u64 = iow::<TilerHeapTerm>(KBASE_IOCTL_TYPE, 49);
 pub const CS_QUEUE_REGISTER: u64 = iow::<CsQueueRegister>(KBASE_IOCTL_TYPE, 36);
 pub const CS_QUEUE_KICK: u64 = iow::<CsQueueKick>(KBASE_IOCTL_TYPE, 37);
 pub const CS_QUEUE_BIND: u64 = iowr::<CsQueueBind>(KBASE_IOCTL_TYPE, 39);
@@ -270,6 +309,46 @@ impl Device {
     pub fn mem_exec_init(&self, pages: u64) -> io::Result<()> {
         let mut req = MemExecInit { va_pages: pages };
         self.ioctl(MEM_EXEC_INIT, &mut req)?;
+        Ok(())
+    }
+
+    /// Initialise the JIT allocator (carves the CUSTOM_VA zone used by
+    /// kernel-internal allocations such as tiler heaps).
+    pub fn mem_jit_init(&self, total_pages: u64) -> io::Result<()> {
+        let mut req = MemJitInit {
+            va_pages: total_pages,
+            max_allocations: 255,
+            trim_level: 0,
+            group_id: 0,
+            padding: [0; 5],
+            phys_pages: total_pages,
+        };
+        self.ioctl(MEM_JIT_INIT, &mut req)?;
+        Ok(())
+    }
+
+    /// Create a tiler heap (kernel-managed). Returns (heap ctx VA, first chunk VA).
+    pub fn tiler_heap_init(&self, chunk_size: u32, initial: u32, max: u32)
+        -> io::Result<(u64, u64)>
+    {
+        let mut req = TilerHeapInit {
+            chunk_size,
+            initial_chunks: initial,
+            max_chunks: max,
+            target_in_flight: u16::MAX,
+            group_id: 0,
+            padding: 0,
+            buf_desc_va: 0,
+        };
+        self.ioctl(TILER_HEAP_INIT, &mut req)?;
+        // The output overlays the input prefix.
+        let out = unsafe { *(&req as *const TilerHeapInit as *const TilerHeapInitOut) };
+        Ok((out.gpu_heap_va, out.first_chunk_va))
+    }
+
+    pub fn tiler_heap_term(&self, gpu_heap_va: u64) -> io::Result<()> {
+        let mut req = TilerHeapTerm { gpu_heap_va };
+        self.ioctl(TILER_HEAP_TERM, &mut req)?;
         Ok(())
     }
 
