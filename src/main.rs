@@ -1385,3 +1385,35 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod cs_tests {
+    use super::*;
+
+    #[test]
+    fn reference_deferred_sync_publish() {
+        // Captured triplet from the reference ring: publish a sync value and
+        // signal the deferred-sync slot.
+        let g = genxml::GenXml::load();
+        let move_addr = u64::from_le_bytes(move48(72, 0x5fffcdba40)[..8].try_into().unwrap());
+        let move_val = u64::from_le_bytes(move32(74, 1)[..8].try_into().unwrap());
+        let sync = g
+            .pack(
+                "CS SYNC_SET32",
+                &[
+                    ("Error Propagate", genxml::Value::Num(1)),
+                    ("Scope", genxml::Value::Name("System")),
+                    ("Wait Mask", genxml::Value::Num(4)),
+                    ("Data", genxml::Value::Num(74)),
+                    ("Address", genxml::Value::Num(72)),
+                    ("Signal slot", genxml::Value::Num(1)),
+                ],
+            )
+            .unwrap();
+        let sync = (sync[0] as u64) | ((sync[1] as u64) << 32);
+        assert_eq!(
+            vec![move_addr, move_val, sync],
+            vec![0x0148005fffcdba40u64, 0x024a000000000001, 0x2601484a00040001]
+        );
+    }
+}
