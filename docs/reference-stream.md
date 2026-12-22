@@ -52,3 +52,38 @@ Key observations:
   branch loops and `LOAD_MULTIPLE`/`STORE_MULTIPLE` register windows
   extensively - the full init protocol is much larger than a few moves.
 - `HEAP_OPERATION` precedes the tiler work in the vertex/tiler stream.
+
+## Fragment SR payload (registers r0..r55) before RUN_FRAGMENT
+
+Decoded from the same ring (`MALIDUMP_DELAY` high enough to catch a job).
+Values are the last write to each register before `RUN_FRAGMENT`:
+
+```
+r0  = 0x5ffe170304      r24 = 0x5ffe1703c0
+r4  = 0x5ffe170384      r32 = 0x0
+r8  = 0xfe170f90        r33 = 0x540c
+r9  = 0x5f000006        r34 = 0x1
+r12 = 0xfe170fc0        r35 = 0x0
+r13 = 0x5f00000a        r36 = 0x0
+r16 = 0x5ffffe9c40      r37 = 0x0
+r18 = 0x5ffffe9c80      r38 = 0xff000
+r20 = 0x5ffffe9cc0      r40 = 0x5ffe170483   (FBD pointer)
+r48 = 0x4              r42 = 0x0            (bbox min)
+r50 = 0x5ffe170f81      r43 = 0x25f031f      (bbox max)
+r52 = 0x5ffe171020      r44 = 0x0
+r56 = 0x470008         r45 = 0x3f800000
+r57 = 0x850003         r58 = 0xffffff
+```
+
+Notes:
+
+- `r40` is the FBD pointer. Its low bits are the `Framebuffer pointer`
+  descriptor encoding (type, render-target count, address >> 6), not a
+  plain address.
+- `r42`/`r43` are the bounding box, `r44`/`r45` the tile-enable-map pointer
+  and row stride.
+- The payload mixes pointers to descriptor memory (r0, r4, r8:r9, r12:r13,
+  r16..r20, r24, r50, r52) with small scalar configuration values.
+- The staging registers are written by plain moves and by
+  `LOAD_MULTIPLE` windows from the subqueue context (r90:r91), then
+  `RUN_FRAGMENT` is issued.
