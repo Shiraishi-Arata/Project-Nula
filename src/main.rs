@@ -898,6 +898,12 @@ fn rendertest() -> io::Result<()> {
     let ps = page_size();
     let err = |e: String| io::Error::new(io::ErrorKind::Other, e);
 
+    // Zone setup must precede any allocation.
+    let _ = dev.mem_exec_init((4u64 << 30) / ps as u64);
+    dev.mem_jit_init((128u64 << 30) / ps as u64)?;
+    let (heap_ctx, first_chunk) = dev.tiler_heap_init(1024 * 1024, 4, 32)?;
+    println!("tiler heap: ctx 0x{heap_ctx:x} first chunk 0x{first_chunk:x}");
+
     let (w, h) = (256u32, 256u32);
     let rt_size = (w * h * 4) as usize;
     let (rt_ptr, rt_va) = dev.alloc_map(rt_size)?;
@@ -914,7 +920,6 @@ fn rendertest() -> io::Result<()> {
     println!("FBD: va 0x{fbd_va:x}");
 
     // Executable shader: NOP with flow=end.
-    let _ = dev.mem_exec_init((4u64 << 30) / ps as u64);
     let (sh_ptr, sh_va) = alloc_exec(&dev, ps)?;
     let asmb = asm::Assembler::new();
     let nop_end = asmb
@@ -1021,6 +1026,14 @@ fn rendertest() -> io::Result<()> {
 
     let mut stream: Vec<u8> = Vec::new();
     let mut push = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+    push(&mut stream, move48(12, heap_ctx));
+    push(&mut stream, move32(13, 0));
+    let heap_set = g
+        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(12))])
+        .map_err(err)?;
+    for word in &heap_set {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     push(&mut stream, move48(40, fbd_va));
     push(&mut stream, move32(41, 0));
     push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
@@ -1030,13 +1043,27 @@ fn rendertest() -> io::Result<()> {
     for word in &req {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    let finish_tiling = g
-        .pack("CS FINISH_TILING", &[])
-        .map_err(err)?;
-    for word in &finish_tiling {
+
+    for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    for word in &run {
+    push(&mut stream, move48(14, first_chunk));
+    push(&mut stream, move32(15, 0));
+    push(&mut stream, move48(16, first_chunk + 1024 * 1024));
+    push(&mut stream, move32(17, 0));
+    let finish = g
+        .pack(
+            "CS FINISH_FRAGMENT",
+            &[
+                ("Increment Fragment Completed", genxml::Value::Num(1)),
+                ("Wait Mask", genxml::Value::Num(0)),
+                ("First Heap Chunk", genxml::Value::Num(14)),
+                ("Last Heap Chunk", genxml::Value::Num(16)),
+                ("Signal slot", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &finish {
         stream.extend_from_slice(&word.to_le_bytes());
     }
     push(&mut stream, move48(8, done_va));
@@ -1089,6 +1116,7 @@ fn rendertest() -> io::Result<()> {
         libc::munmap(sh_ptr as *mut libc::c_void, ps);
         libc::munmap(rt_ptr as *mut libc::c_void, rt_size);
     }
+    let _ = dev.tiler_heap_term(heap_ctx);
     if seen != 0 {
         println!("rendertest submitted");
         Ok(())
