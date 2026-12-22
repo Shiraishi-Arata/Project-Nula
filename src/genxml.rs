@@ -482,6 +482,37 @@ mod tests {
     }
 
     #[test]
+    fn reference_sync_wait64_and_exception_handler() {
+        // Captured from the fragment ring right before RUN_FRAGMENT.
+        let g = GenXml::load();
+        let wait = g
+            .pack(
+                "CS SYNC_WAIT64",
+                &[
+                    ("Error Reject", Value::Num(0)),
+                    ("Condition", Value::Name("Greater")),
+                    ("Data", Value::Num(68)),
+                    ("Address", Value::Num(66)),
+                ],
+            )
+            .unwrap();
+        let to_u64 = |w: &[u32]| (w[0] as u64) | ((w[1] as u64) << 32);
+        assert_eq!(to_u64(&wait), 0x35004244_10000000u64);
+
+        let exc = g
+            .pack(
+                "CS SET_EXCEPTION_HANDLER",
+                &[
+                    ("Exception Type", Value::Name("Tiler OOM")),
+                    ("Address", Value::Num(66)),
+                    ("Length", Value::Num(68)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(to_u64(&exc), 0x19004244_00000002);
+    }
+
+    #[test]
     fn reference_load_store_multiple() {
         // Captured from the reference ring: register-window accesses that read
         // from and write to the subqueue context pointer in r90:91.
