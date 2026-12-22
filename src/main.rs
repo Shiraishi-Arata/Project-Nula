@@ -7,6 +7,7 @@
 
 mod asm;
 mod isa;
+mod genxml;
 mod kbase;
 
 use kbase::*;
