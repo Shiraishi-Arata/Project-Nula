@@ -440,6 +440,38 @@ mod tests {
     }
 
     #[test]
+    fn reference_load_store_multiple() {
+        // Captured from the reference ring: register-window accesses that read
+        // from and write to the subqueue context pointer in r90:91.
+        let g = GenXml::load();
+        let load = g
+            .pack(
+                "CS LOAD_MULTIPLE",
+                &[
+                    ("Offset", Value::Num(0)),
+                    ("Mask", Value::Num(3)),
+                    ("Address", Value::Num(90)),
+                    ("Base Register", Value::Num(66)),
+                ],
+            )
+            .unwrap();
+        let store = g
+            .pack(
+                "CS STORE_MULTIPLE",
+                &[
+                    ("Offset", Value::Num(0)),
+                    ("Mask", Value::Num(0xffff)),
+                    ("Address", Value::Num(40)),
+                    ("Base Register", Value::Num(66)),
+                ],
+            )
+            .unwrap();
+        let to_u64 = |w: &[u32]| (w[0] as u64) | ((w[1] as u64) << 32);
+        assert_eq!(to_u64(&load), 0x14425a00_00030000u64);
+        assert_eq!(to_u64(&store), 0x15422800_ffff0000u64);
+    }
+
+    #[test]
     fn cs_run_and_finish_fragment() {
         let g = GenXml::load();
         let run = g
