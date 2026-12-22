@@ -1058,7 +1058,12 @@ fn rendertest() -> io::Result<()> {
     // Subqueue context pointer goes in the kernel register pair 122:123
     // (v10) before HEAP_SET.
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
-    unsafe { std::ptr::write_bytes(ctx_ptr, 0, ps) };
+    unsafe {
+        std::ptr::write_bytes(ctx_ptr, 0, ps);
+        // subqueue context: syncobjs pointer first (the firmware reads it)
+        (ctx_ptr as *mut u64).write_unaligned(done_va);
+        cache_clean(ctx_ptr, 64);
+    }
     push(&mut stream, move48(122, ctx_va));
     push(&mut stream, move32(123, 0));
     push(&mut stream, move48(12, heap_ctx));
