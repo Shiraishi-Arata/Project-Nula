@@ -1111,8 +1111,22 @@ fn rendertest() -> io::Result<()> {
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    push(&mut stream, move48(40, fbd_va));
-    push(&mut stream, move32(41, 0));
+    // r40 is the Framebuffer pointer descriptor, not a raw address:
+    // type bit 0, render target count bits 2..5, address >> 6 above.
+    let fbd_desc = g
+        .pack(
+            "Framebuffer pointer",
+            &[
+                ("ZS CRC Extension present", genxml::Value::Num(0)),
+                ("Render target count", genxml::Value::Num(1)),
+                ("Pointer", genxml::Value::Num(fbd_va)),
+            ],
+        )
+        .map_err(err)?;
+    let fbd_ptr_val = (fbd_desc[0] as u64) | ((fbd_desc[1] as u64) << 32);
+    println!("FBD pointer descriptor: 0x{fbd_ptr_val:x} (FBD va 0x{fbd_va:x})");
+    push(&mut stream, move48(40, fbd_ptr_val & 0xffffffffffff));
+    push(&mut stream, move32(41, (fbd_ptr_val >> 48) as u32));
     push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
     push(&mut stream, move32(43, (w - 1) | ((h - 1) << 16))); // bbox max
     push(&mut stream, move48(8, dcd_va));
