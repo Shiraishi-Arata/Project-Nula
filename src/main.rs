@@ -1024,9 +1024,9 @@ fn rendertest() -> io::Result<()> {
             "CS REQ_RESOURCE",
             &[
                 ("Compute", genxml::Value::Num(0)),
-                ("Fragment", genxml::Value::Num(1)),
+                ("Fragment", genxml::Value::Num(0)),
                 ("Tiler", genxml::Value::Num(1)),
-                ("IDVS", genxml::Value::Num(0)),
+                ("IDVS", genxml::Value::Num(1)),
             ],
         )
         .map_err(err)?;
@@ -1042,36 +1042,13 @@ fn rendertest() -> io::Result<()> {
 
     let mut stream: Vec<u8> = Vec::new();
     let mut push = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
-    // Scoreboard entry for asynchronous ops: endpoint iter 0 -> LS slot.
-    let sb = g
-        .pack(
-            "CS SET_SB_ENTRY",
-            &[
-                ("Endpoint entry", genxml::Value::Num(3)),
-                ("Other Entry", genxml::Value::Num(0)),
-            ],
-        )
-        .map_err(err)?;
-    for word in &sb {
-        stream.extend_from_slice(&word.to_le_bytes());
-    }
-    // The ring wrapper waits on the deferred-sync scoreboard slot (1) before
-    // it touches the heap.
-    let wait = g
-        .pack("CS WAIT", &[("Wait Mask", genxml::Value::Num(2))])
-        .map_err(err)?;
-    for word in &wait {
-        stream.extend_from_slice(&word.to_le_bytes());
-    }
-    // The reference ring wrapper declares the subqueue resources before it
-    // touches the kernel-owned register region.
-    for word in &req {
-        stream.extend_from_slice(&word.to_le_bytes());
-    }
-    // Subqueue context pointer goes in the driver register pair 90:91 on
-    // v10 (122:123 is the v12+ location) before HEAP_SET.
+    // Mirror of the captured init stream:
+    //   MOVE48 r90 = subqueue context
+    //   SET_SB_ENTRY(3,0)
+    //   REQ_RESOURCE(tiler, idvs)
+    //   MOVE48 r66 = tiler heap context
+    //   HEAP_SET r66
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
-    // Tiler heap descriptor: the firmware tracks the heap through it.
     let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
     let heap_desc_words = g
         .pack(
@@ -1091,22 +1068,35 @@ fn rendertest() -> io::Result<()> {
             (hdesc_ptr as *mut u32).add(i).write_unaligned(*w);
         }
         // subqueue context: syncobjs at 0, render.tiler_heap at 48
-        // (syncobjs 8 + iter_sb 4 + last_error 4 + reg_dump_addr 8 +
-        //  desc_ringbuf 24)
         (ctx_ptr as *mut u64).write_unaligned(done_va);
         (ctx_ptr.add(48) as *mut u64).write_unaligned(hdesc_va);
         cache_clean(ctx_ptr, 64);
         cache_clean(hdesc_ptr, 64);
     }
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
+
     push(&mut stream, move48(90, ctx_va));
     push(&mut stream, move32(91, 0));
-    // The reference ring wrapper keeps the heap address in the top
-    // FW-unpreserved register pair (r92 with cs_reg_count = 96).
-    push(&mut stream, move48(92, heap_ctx));
-    push(&mut stream, move32(93, 0));
+
+    let sb = g
+        .pack(
+            "CS SET_SB_ENTRY",
+            &[
+                ("Endpoint entry", genxml::Value::Num(3)),
+                ("Other Entry", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &sb {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in &req {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    push(&mut stream, move48(66, heap_ctx));
+    push(&mut stream, move32(67, 0));
     let heap_set = g
-        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(92))])
+        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(66))])
         .map_err(err)?;
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
