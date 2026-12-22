@@ -167,6 +167,50 @@ impl GenXml {
         Ok(words)
     }
 
+    /// Decode words into (dotted field name, value) pairs for a struct.
+    pub fn unpack(
+        &self,
+        struct_name: &str,
+        words: &[u32],
+    ) -> Result<Vec<(String, u64)>, String> {
+        let def = self
+            .structs
+            .get(struct_name)
+            .ok_or_else(|| format!("unknown struct {struct_name}"))?;
+        let mut out = Vec::new();
+        self.unpack_fields(def, words, "", 0, &mut out)?;
+        Ok(out)
+    }
+
+    fn unpack_fields(
+        &self,
+        def: &StructDef,
+        words: &[u32],
+        prefix: &str,
+        base: u32,
+        out: &mut Vec<(String, u64)>,
+    ) -> Result<(), String> {
+        for f in &def.fields {
+            let path = format!("{prefix}{}", f.name);
+            if let Some(sub) = self.structs.get(&f.ty) {
+                self.unpack_fields(sub, words, &format!("{path}."), base + f.start, out)?;
+                continue;
+            }
+            let mut val = 0u64;
+            for i in 0..f.size {
+                let bit = base + f.start + i;
+                let word = *words
+                    .get((bit / 32) as usize)
+                    .ok_or_else(|| format!("word out of range for {path}"))?;
+                if (word >> (bit % 32)) & 1 != 0 {
+                    val |= 1 << i;
+                }
+            }
+            out.push((path, val));
+        }
+        Ok(())
+    }
+
     /// Like `pack`, but every field without an exact value or default and not
     /// supplied gets a value that encodes to zero.  Useful for bring-up of
     /// large descriptors where unknown fields are meant to be zero.
@@ -332,6 +376,21 @@ mod tests {
             .unwrap();
         assert_eq!(words[0], 0x1234001);
         assert_eq!(words[1..], [0]);
+    }
+
+    #[test]
+    fn decode_reference_cs_words() {
+        let g = GenXml::load();
+        // HEAP_SET with the heap context address in register pair 92, from the
+        // reference driver's queue dump.
+        let fields = g.unpack("CS HEAP_SET", &[0, 0x3000_5c00]).unwrap();
+        let addr = fields.iter().find(|(n, _)| n == "Address").unwrap().1;
+        assert_eq!(addr, 92);
+
+        // WAIT with scoreboard mask 2.
+        let fields = g.unpack("CS WAIT", &[0x0002_0000, 0x0300_0000]).unwrap();
+        let mask = fields.iter().find(|(n, _)| n == "Wait Mask").unwrap().1;
+        assert_eq!(mask, 2);
     }
 
     #[test]
