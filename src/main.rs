@@ -1065,9 +1065,23 @@ fn rendertest() -> io::Result<()> {
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
     // Tiler heap descriptor: the firmware tracks the heap through it.
     let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
+    let heap_desc_words = g
+        .pack(
+            "Tiler Heap",
+            &[
+                ("Size", genxml::Value::Num(32 * 1024 * 1024)),
+                ("Base", genxml::Value::Num(first_chunk)),
+                ("Bottom", genxml::Value::Num(first_chunk)),
+                ("Top", genxml::Value::Num(first_chunk + 32 * 1024 * 1024)),
+            ],
+        )
+        .map_err(err)?;
     unsafe {
         std::ptr::write_bytes(ctx_ptr, 0, ps);
         std::ptr::write_bytes(hdesc_ptr, 0, ps);
+        for (i, w) in heap_desc_words.iter().enumerate() {
+            (hdesc_ptr as *mut u32).add(i).write_unaligned(*w);
+        }
         // subqueue context: syncobjs at 0, render.tiler_heap at 48
         // (syncobjs 8 + iter_sb 4 + last_error 4 + reg_dump_addr 8 +
         //  desc_ringbuf 24)

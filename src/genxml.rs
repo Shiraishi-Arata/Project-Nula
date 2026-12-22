@@ -327,6 +327,7 @@ impl GenXml {
                     "minus" => raw.wrapping_sub(*arg as u64),
                     "shr" => raw >> arg,
                     "log2" => (raw as f64).log2() as u64,
+                    "align" => raw >> (*arg as u64).trailing_zeros(),
                     other => return Err(format!("unsupported modifier {other}")),
                 },
                 None => raw,
