@@ -279,6 +279,36 @@ mod tests {
     }
 
     #[test]
+    fn cs_run_and_finish_fragment() {
+        let g = GenXml::load();
+        let run = g
+            .pack(
+                "CS RUN_FRAGMENT",
+                &[
+                    ("Enable TEM", Value::Num(0)),
+                    ("Tile Order", Value::Name("Z Order")),
+                ],
+            )
+            .unwrap();
+        assert_eq!((run[1] >> 24) & 0xff, 7); // opcode RUN_FRAGMENT in word 1
+
+        let finish = g
+            .pack(
+                "CS FINISH_FRAGMENT",
+                &[
+                    ("Increment Fragment Completed", Value::Num(1)),
+                    ("Wait Mask", Value::Num(0)),
+                    ("First Heap Chunk", Value::Num(0)),
+                    ("Last Heap Chunk", Value::Num(0)),
+                    ("Signal slot", Value::Num(0)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(finish[0] & 1, 1);
+        assert_eq!((finish[1] >> 24) & 0xff, 11); // opcode FINISH_FRAGMENT
+    }
+
+    #[test]
     fn fragment_register_map() {
         let g = GenXml::load();
         // The fragment job state is described by the FRAGMENT SR enum.

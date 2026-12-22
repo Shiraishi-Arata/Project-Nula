@@ -7,6 +7,7 @@
 
 mod asm;
 mod isa;
+mod frag;
 mod genxml;
 mod kbase;
 
