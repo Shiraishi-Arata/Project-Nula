@@ -395,6 +395,51 @@ mod tests {
     }
 
     #[test]
+    fn reference_sb_setup_matches_driver() {
+        // The reference init stream assigns scoreboard iterator slots 3..7:
+        // WAIT until the slot is free, then SET_SB_ENTRY(slot, LS).
+        // Words captured from a live PanVK ring (docs/reference-stream.md).
+        let g = GenXml::load();
+        let mut got: Vec<u64> = Vec::new();
+        let mut push = |words: &[u32]| {
+            for pair in words.chunks(2) {
+                got.push((pair[0] as u64) | ((pair[1] as u64) << 32));
+            }
+        };
+        for slot in 3..=7u64 {
+            let wait = g
+                .pack("CS WAIT", &[("Wait Mask", Value::Num(1 << slot))])
+                .unwrap();
+            let set = g
+                .pack(
+                    "CS SET_SB_ENTRY",
+                    &[
+                        ("Endpoint entry", Value::Num(slot)),
+                        ("Other Entry", Value::Num(0)),
+                    ],
+                )
+                .unwrap();
+            push(&wait);
+            push(&set);
+        }
+        assert_eq!(
+            got,
+            vec![
+                0x03000000_00080000u64,
+                0x17000000_00000003,
+                0x03000000_00100000,
+                0x17000000_00000004,
+                0x03000000_00200000,
+                0x17000000_00000005,
+                0x03000000_00400000,
+                0x17000000_00000006,
+                0x03000000_00800000,
+                0x17000000_00000007,
+            ]
+        );
+    }
+
+    #[test]
     fn cs_run_and_finish_fragment() {
         let g = GenXml::load();
         let run = g
