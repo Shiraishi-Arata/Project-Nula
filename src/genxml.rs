@@ -140,7 +140,8 @@ impl GenXml {
     }
 
     /// Pack a struct. Values are either numbers or enum names; fields with a
-    /// default may be omitted. Returns the encoded little-endian words.
+    /// default may be omitted. Nested struct fields are addressed with
+    /// dotted names ("Writeback buffer.Base"). Returns little-endian words.
     pub fn pack(
         &self,
         struct_name: &str,
@@ -152,30 +153,73 @@ impl GenXml {
             .ok_or_else(|| format!("unknown struct {struct_name}"))?;
 
         let mut max_bit = 0u32;
-        for f in &def.fields {
-            max_bit = max_bit.max(f.start + f.size);
-        }
-        let n_words = def.size.unwrap_or(max_bit.div_ceil(32)) as usize;
-        let mut words = vec![0u32; n_words.max(max_bit.div_ceil(32) as usize)];
+        self.struct_extent(def, 0, &mut max_bit);
+        let n_words = def
+            .size
+            .map(|w| w as usize)
+            .unwrap_or(0)
+            .max(max_bit.div_ceil(32) as usize);
+        let mut words = vec![0u32; n_words];
 
+        self.pack_fields(def, values, "", 0, &mut words)?;
+        Ok(words)
+    }
+
+    fn struct_extent(&self, def: &StructDef, base: u32, max_bit: &mut u32) {
         for f in &def.fields {
-            let raw = if let Some((_, v)) = values.iter().find(|(n, _)| *n == f.name) {
-                match v {
-                    Value::Num(n) => *n,
-                    Value::Name(s) => self
-                        .enum_value(&f.ty, s)
-                        .ok_or_else(|| format!("unknown enum {}::{s}", f.ty))?,
-                }
+            let end = base + f.start + f.size;
+            *max_bit = (*max_bit).max(end);
+        }
+    }
+
+    fn lookup<'a>(&self, values: &'a [(&str, Value)], path: &str) -> Option<Value<'a>> {
+        values
+            .iter()
+            .find(|(n, _)| *n == path)
+            .map(|(_, v)| match v {
+                Value::Num(n) => Value::Num(*n),
+                Value::Name(s) => Value::Name(s),
+            })
+    }
+
+    fn resolve(&self, ty: &str, v: Value) -> Result<u64, String> {
+        match v {
+            Value::Num(n) => Ok(n),
+            Value::Name(s) => self
+                .enum_value(ty, s)
+                .ok_or_else(|| format!("unknown enum {ty}::{s}")),
+        }
+    }
+
+    fn pack_fields(
+        &self,
+        def: &StructDef,
+        values: &[(&str, Value)],
+        prefix: &str,
+        base: u32,
+        words: &mut [u32],
+    ) -> Result<(), String> {
+        for f in &def.fields {
+            let path = format!("{prefix}{}", f.name);
+            if let Some(sub) = self.structs.get(&f.ty) {
+                self.pack_fields(sub, values, &format!("{path}."), base + f.start, words)?;
+                continue;
+            }
+            let raw = if let Some(v) = self.lookup(values, &path) {
+                self.resolve(&f.ty, v)?
             } else if let Some(d) = &f.default {
                 match d.as_str() {
                     "true" => 1,
                     "false" => 0,
-                    _ => self.enum_value(&f.ty, d).or_else(|| d.parse().ok()).ok_or_else(
-                        || format!("cannot resolve default {d:?} for {}", f.name),
-                    )?,
+                    _ => self
+                        .enum_value(&f.ty, d)
+                        .or_else(|| d.parse().ok())
+                        .ok_or_else(|| {
+                            format!("cannot resolve default {d:?} for {path}")
+                        })?,
                 }
             } else {
-                return Err(format!("missing field {} on {struct_name}", f.name));
+                return Err(format!("missing field {path} on {}", def.name));
             };
 
             let stored = match &f.modifier {
@@ -190,18 +234,18 @@ impl GenXml {
 
             if f.size < 64 && stored >= (1u64 << f.size) {
                 return Err(format!(
-                    "value {stored:#x} does not fit field {} ({} bits)",
-                    f.name, f.size
+                    "value {stored:#x} does not fit field {path} ({} bits)",
+                    f.size
                 ));
             }
             for i in 0..f.size {
                 if (stored >> i) & 1 != 0 {
-                    let bit = f.start + i;
+                    let bit = base + f.start + i;
                     words[(bit / 32) as usize] |= 1 << (bit % 32);
                 }
             }
         }
-        Ok(words)
+        Ok(())
     }
 }
 
@@ -265,6 +309,44 @@ mod tests {
         assert_eq!(words[8], 0x1000); // Resources at word 8
         assert_eq!(words[10] as u64 | ((words[11] as u64) << 32), 0x800000002000);
         assert_eq!(words[14], 0x3000); // FAU at word 14
+    }
+
+    #[test]
+    fn render_target_nested_buffer() {
+        let g = GenXml::load();
+        let words = g
+            .pack(
+                "RGB Render Target",
+                &[
+                    ("Writeback Mode", Value::Name("Compat")),
+                    ("Internal Buffer Offset", Value::Num(0)),
+                    ("Dithered Clear", Value::Num(0)),
+                    ("Internal Format", Value::Num(0)),
+                    ("Write Enable", Value::Num(1)),
+                    ("Writeback Format", Value::Num(0)),
+                    ("Writeback Float Format", Value::Num(0)),
+                    ("Writeback Block Format", Value::Num(0)),
+                    ("Writeback MSAA", Value::Num(0)),
+                    ("sRGB", Value::Num(0)),
+                    ("Dithering Enable", Value::Num(0)),
+                    ("Swizzle", Value::Num(0)),
+                    ("Downscale Mode", Value::Num(0)),
+                    ("Clean Tile Write Enable", Value::Num(0)),
+                    ("Writeback buffer.Base", Value::Num(0x40000000)),
+                    ("Writeback buffer.Row Stride", Value::Num(1280 * 4)),
+                    ("Writeback buffer.Surface Stride", Value::Num(1280 * 720 * 4)),
+                    ("Clear.Color 0", Value::Num(0)),
+                    ("Clear.Color 1", Value::Num(0)),
+                    ("Clear.Color 2", Value::Num(0)),
+                    ("Clear.Color 3", Value::Num(0)),
+                ],
+            )
+            .unwrap();
+        // Write Enable is bit 0 of word 1.
+        assert_eq!(words[1] & 1, 1);
+        // Nested RT Buffer: Base at word 8, Row Stride at word 10.
+        assert_eq!(words[8], 0x40000000);
+        assert_eq!(words[10], 1280 * 4);
     }
 
     #[test]
