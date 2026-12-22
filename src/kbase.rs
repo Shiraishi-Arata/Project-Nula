@@ -148,6 +148,12 @@ pub struct CsQueueBind {
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
+pub struct CsQueueKick {
+    pub buffer_gpu_addr: u64,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct CsQueueTerminate {
     pub buffer_gpu_addr: u64,
 }
@@ -179,7 +185,7 @@ pub const GET_GPUPROPS: u64 = iow::<GpuProps>(KBASE_IOCTL_TYPE, 3);
 pub const MEM_ALLOC: u64 = iowr::<MemAlloc>(KBASE_IOCTL_TYPE, 5);
 pub const MEM_FREE: u64 = iow::<MemFree>(KBASE_IOCTL_TYPE, 7);
 pub const CS_QUEUE_REGISTER: u64 = iow::<CsQueueRegister>(KBASE_IOCTL_TYPE, 36);
-pub const CS_QUEUE_KICK: u64 = iow::<u64>(KBASE_IOCTL_TYPE, 37);
+pub const CS_QUEUE_KICK: u64 = iow::<CsQueueKick>(KBASE_IOCTL_TYPE, 37);
 pub const CS_QUEUE_BIND: u64 = iowr::<CsQueueBind>(KBASE_IOCTL_TYPE, 39);
 pub const CS_QUEUE_TERMINATE: u64 = iow::<CsQueueTerminate>(KBASE_IOCTL_TYPE, 41);
 pub const CS_GROUP_CREATE: u64 = iowr::<CsGroupCreate>(KBASE_IOCTL_TYPE, 58);

@@ -148,10 +148,184 @@ fn queue() -> io::Result<()> {
     Ok(())
 }
 
+
+// ---- aarch64 cache maintenance ----------------------------------------
+
+const CACHELINE: usize = 64;
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn cache_clean(ptr: *const u8, len: usize) {
+    use std::arch::asm;
+    let mut p = (ptr as usize) & !(CACHELINE - 1);
+    let end = (ptr as usize + len + CACHELINE - 1) & !(CACHELINE - 1);
+    while p < end {
+        asm!("dc cvac, {}", in(reg) p, options(nostack));
+        p += CACHELINE;
+    }
+    asm!("dsb sy", options(nostack));
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn cache_clean(_ptr: *const u8, _len: usize) {}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn cache_invalidate(ptr: *const u8, len: usize) {
+    use std::arch::asm;
+    let mut p = (ptr as usize) & !(CACHELINE - 1);
+    let end = (ptr as usize + len + CACHELINE - 1) & !(CACHELINE - 1);
+    while p < end {
+        asm!("dc civac, {}", in(reg) p, options(nostack));
+        p += CACHELINE;
+    }
+    asm!("dsb sy", options(nostack));
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn cache_invalidate(_ptr: *const u8, _len: usize) {}
+
+/// Drain CPU stores to the point of coherency shared with the GPU.
+#[cfg(target_arch = "aarch64")]
+unsafe fn gpu_wmb() {
+    std::arch::asm!("dsb sy", options(nostack));
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn gpu_wmb() {
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+
+/// Submit one NOP instruction and observe the firmware consume it.
+fn submit() -> io::Result<()> {
+    let dev = handshake()?;
+    let ps = page_size();
+
+    let ring_size = 64 * 1024;
+    let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
+    unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+
+    let mut group = CsGroupCreate {
+        tiler_mask: 1,
+        fragment_mask: !0u64,
+        compute_mask: !0u64,
+        cs_min: 1,
+        priority: 0,
+        tiler_max: 1,
+        fragment_max: 64,
+        compute_max: 64,
+        csi_handlers: 0,
+        ..Default::default()
+    };
+    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+    let group_handle = (group.tiler_mask & 0xff) as u8;
+
+    let mut reg = CsQueueRegister {
+        buffer_gpu_addr: ring_va,
+        buffer_size: ring_size as u32,
+        priority: 0,
+        padding: [0; 3],
+    };
+    dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+
+    let mut bind = CsQueueBind {
+        buffer_gpu_addr: ring_va,
+        group_handle,
+        csi_index: 0,
+        padding: [0; 6],
+    };
+    dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+    let user_io_handle = bind.buffer_gpu_addr;
+
+    let user_io_size = CS_USER_IO_PAGES * ps;
+    let user_io = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            user_io_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            user_io_handle as libc::off_t,
+        ) as *mut u8
+    };
+    if user_io == libc::MAP_FAILED as *mut u8 {
+        return Err(io::Error::last_os_error());
+    }
+    let doorbell = user_io as *mut u32;
+    let input = unsafe { user_io.add(ps) };
+    let output = unsafe { user_io.add(2 * ps) };
+
+    // One NOP instruction: 128 bits, opcode 0 in the second 32-bit word.
+    let nop = [0u8; 16];
+    unsafe {
+        std::ptr::copy_nonoverlapping(nop.as_ptr(), ring_ptr, nop.len());
+        cache_clean(ring_ptr, nop.len());
+    }
+
+    // Publish CS_INSERT and ring the doorbell.
+    const CMD_LEN: u64 = 16;
+    unsafe {
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(CMD_LEN);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let active = unsafe { (output.add(CS_OUTPUT_ACTIVE) as *const u32).read_volatile() };
+    println!("active before kick: {active}");
+    if active != 0 {
+        unsafe {
+            doorbell.write_volatile(1);
+            gpu_wmb();
+        }
+    }
+    let active_after_bell =
+        unsafe { (output.add(CS_OUTPUT_ACTIVE) as *const u32).read_volatile() };
+    if active == 0 || active_after_bell != 0 {
+        let mut kick = CsQueueKick {
+            buffer_gpu_addr: ring_va,
+        };
+        dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+        println!("kick ioctl sent");
+    } else {
+        println!("doorbell consumed");
+    }
+
+    let mut extract = 0u64;
+    for _ in 0..300 {
+        unsafe { cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8) };
+        extract = unsafe { (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile() };
+        if extract >= CMD_LEN {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let active_end = unsafe { (output.add(CS_OUTPUT_ACTIVE) as *const u32).read_volatile() };
+    println!("after NOP: insert={CMD_LEN} extract={extract} active={active_end}");
+    let ok = extract >= CMD_LEN;
+
+    unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
+    let mut term = CsQueueTerminate {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
+    let mut group_term = CsGroupTerminate {
+        group_handle,
+        padding: [0; 7],
+    };
+    dev.ioctl(CS_GROUP_TERMINATE, &mut group_term)?;
+    unsafe { libc::munmap(ring_ptr as *mut libc::c_void, ring_size) };
+
+    if ok {
+        println!("submit test done");
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::TimedOut, "firmware did not consume the NOP"))
+    }
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
         "queue" => queue(),
+        "submit" => submit(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
