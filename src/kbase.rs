@@ -96,6 +96,47 @@ impl MemAlloc {
     }
 }
 
+/// CS global interface query.  The first four u32s are the input fields,
+/// the output overlays the same 24 bytes.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CsGetGlbIface {
+    pub max_group_num: u32,
+    pub max_total_stream_num: u32,
+    pub groups_ptr: u64,
+    pub streams_ptr: u64,
+}
+
+impl CsGetGlbIface {
+    pub fn out(&self) -> [u32; 6] {
+        // The union overlays: six u32s over the same storage.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(self as *const Self as *const u8, 24)
+        };
+        let mut out = [0u32; 6];
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        out
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CsStreamControl {
+    pub features: u32,
+    pub padding: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CsGroupControl {
+    pub features: u32,
+    pub stream_num: u32,
+    pub suspend_size: u32,
+    pub padding: u32,
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct MemExecInit {
@@ -230,6 +271,7 @@ pub const MEM_ALLOC: u64 = iowr::<MemAlloc>(KBASE_IOCTL_TYPE, 5);
 pub const MEM_FREE: u64 = iow::<MemFree>(KBASE_IOCTL_TYPE, 7);
 pub const MEM_EXEC_INIT: u64 = iow::<MemExecInit>(KBASE_IOCTL_TYPE, 38);
 pub const MEM_JIT_INIT: u64 = iow::<MemJitInit>(KBASE_IOCTL_TYPE, 14);
+pub const CS_GET_GLB_IFACE: u64 = iowr::<CsGetGlbIface>(KBASE_IOCTL_TYPE, 51);
 pub const TILER_HEAP_INIT: u64 = iowr::<TilerHeapInit>(KBASE_IOCTL_TYPE, 48);
 pub const TILER_HEAP_TERM: u64 = iow::<TilerHeapTerm>(KBASE_IOCTL_TYPE, 49);
 pub const CS_QUEUE_REGISTER: u64 = iow::<CsQueueRegister>(KBASE_IOCTL_TYPE, 36);

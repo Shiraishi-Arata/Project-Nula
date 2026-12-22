@@ -1093,10 +1093,12 @@ fn rendertest() -> io::Result<()> {
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
     push(&mut stream, move48(90, ctx_va));
     push(&mut stream, move32(91, 0));
-    push(&mut stream, move48(12, heap_ctx));
-    push(&mut stream, move32(13, 0));
+    // The reference ring wrapper keeps the heap address in the top
+    // FW-unpreserved register pair (r92 with cs_reg_count = 96).
+    push(&mut stream, move48(92, heap_ctx));
+    push(&mut stream, move32(93, 0));
     let heap_set = g
-        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(12))])
+        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(92))])
         .map_err(err)?;
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
@@ -1317,6 +1319,39 @@ fn regtest() -> io::Result<()> {
     Ok(())
 }
 
+
+/// Milestone 0b: query the CS global interface (register file layout).
+fn glbiface() -> io::Result<()> {
+    let dev = handshake()?;
+    let mut req = CsGetGlbIface::default();
+    dev.ioctl(CS_GET_GLB_IFACE, &mut req)?;
+    let out = req.out();
+    let (glb_version, features, group_num, prfcnt_size, total_stream_num, instr_features) =
+        (out[0], out[1], out[2], out[3], out[4], out[5]);
+    println!("glb iface: version 0x{glb_version:x}, features 0x{features:x}, groups {group_num}, streams {total_stream_num}, prfcnt {prfcnt_size}, instr 0x{instr_features:x}");
+
+    let mut groups = vec![CsGroupControl::default(); group_num as usize];
+    let mut streams = vec![CsStreamControl::default(); total_stream_num as usize];
+    let mut req = CsGetGlbIface {
+        max_group_num: group_num,
+        max_total_stream_num: total_stream_num,
+        groups_ptr: groups.as_mut_ptr() as u64,
+        streams_ptr: streams.as_mut_ptr() as u64,
+    };
+    dev.ioctl(CS_GET_GLB_IFACE, &mut req)?;
+    let out = req.out();
+    println!("glb iface: groups {} streams {} after fill", out[2], out[4]);
+
+    let sf = streams.first().map(|s| s.features).unwrap_or(0);
+    let work_regs = (sf & 0xff) + 1;
+    let sb_slots = (sf >> 8) & 0xff;
+    println!("stream 0 features 0x{sf:x}: cs_reg_count={work_regs}, scoreboard_slots={sb_slots}");
+    if let Some(gr) = groups.first() {
+        println!("group 0: stream_num={} suspend_size={}", gr.stream_num, gr.suspend_size);
+    }
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -1331,6 +1366,7 @@ fn main() {
         "regtest" => regtest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
+        "glbiface" => glbiface(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
             std::process::exit(2);
