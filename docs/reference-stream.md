@@ -87,3 +87,27 @@ Notes:
 - The staging registers are written by plain moves and by
   `LOAD_MULTIPLE` windows from the subqueue context (r90:r91), then
   `RUN_FRAGMENT` is issued.
+
+## The reference init stream (HEAP_SET)
+
+Captured at startup (dump delay 2 s) from the init CS buffer of the
+running driver. The heap hand-off is:
+
+```
+104 REQ_RESOURCE      tiler=1 idvs=1
+160 MOVE48            r90 = 0x5ffffe6380   <- subqueue context
+161 SET_SB_ENTRY      endpoint 3 other 0
+162 MOVE48            r66 = 0x6000000000   <- tiler heap context
+163 HEAP_SET          addr r66
+```
+
+This is the sequence Nula emits too - same heap context address
+(0x6000000000), same subqueue-context register, same scoreboard entry.
+The difference is that in the reference it retires. Two details differ
+from Nula's stream and are worth testing next:
+
+- the heap address lives in r66, not in the unpreserved pair;
+- the resource request declares tiler *and* idvs.
+
+The buffer also begins with non-instruction header words (an embedded
+job descriptor), so the init stream is more than a raw instruction list.
