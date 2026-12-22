@@ -1024,7 +1024,7 @@ fn rendertest() -> io::Result<()> {
             "CS REQ_RESOURCE",
             &[
                 ("Compute", genxml::Value::Num(0)),
-                ("Fragment", genxml::Value::Num(0)),
+                ("Fragment", genxml::Value::Num(1)),
                 ("Tiler", genxml::Value::Num(1)),
                 ("IDVS", genxml::Value::Num(0)),
             ],
@@ -1055,6 +1055,11 @@ fn rendertest() -> io::Result<()> {
     for word in &sb {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // The reference ring wrapper declares the subqueue resources before it
+    // touches the kernel-owned register region.
+    for word in &req {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     // Subqueue context pointer goes in the kernel register pair 122:123
     // (v10) before HEAP_SET.
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
@@ -1080,10 +1085,6 @@ fn rendertest() -> io::Result<()> {
     push(&mut stream, move32(43, (w - 1) | ((h - 1) << 16))); // bbox max
     push(&mut stream, move48(8, dcd_va));
     push(&mut stream, move32(9, 0));
-    for word in &req {
-        stream.extend_from_slice(&word.to_le_bytes());
-    }
-
     for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
     }
