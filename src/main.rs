@@ -975,7 +975,7 @@ fn rendertest() -> io::Result<()> {
         tiler_mask: 1,
         fragment_mask: !0u64,
         compute_mask: !0u64,
-        cs_min: 1,
+        cs_min: 3,
         priority: 0,
         tiler_max: 1,
         fragment_max: 64,
@@ -1016,6 +1016,43 @@ fn rendertest() -> io::Result<()> {
     }
     let input = unsafe { user_io.add(ps) };
     let output = unsafe { user_io.add(2 * ps) };
+
+    // The reference group binds all three CS (VT, FRAG, COMPUTE); the heap is
+    // group-scoped, so bind the other two queues too.
+    let mut extra_queues: Vec<(*mut u8, u64, *mut u8)> = Vec::new();
+    for csi in [0u8, 2u8] {
+        let (r_ptr, r_va) = dev.alloc_map(ring_size)?;
+        unsafe { std::ptr::write_bytes(r_ptr, 0, ring_size) };
+        let mut reg = CsQueueRegister {
+            buffer_gpu_addr: r_va,
+            buffer_size: ring_size as u32,
+            priority: 0,
+            padding: [0; 3],
+        };
+        dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+        let mut bind = CsQueueBind {
+            buffer_gpu_addr: r_va,
+            group_handle,
+            csi_index: csi,
+            padding: [0; 6],
+        };
+        dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+        let ui = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                user_io_size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                dev.fd(),
+                bind.buffer_gpu_addr as libc::off_t,
+            ) as *mut u8
+        };
+        if ui == libc::MAP_FAILED as *mut u8 {
+            return Err(io::Error::last_os_error());
+        }
+        println!("extra queue bound: csi {csi}, ring 0x{r_va:x}, user_io {ui:p}");
+        extra_queues.push((r_ptr, r_va, ui));
+    }
 
     let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
 
