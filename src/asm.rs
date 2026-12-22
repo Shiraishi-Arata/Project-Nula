@@ -1,0 +1,141 @@
+//! Minimal Valhall assembler driven by the ISA description.
+//!
+//! An instruction is one 64-bit word for the subset we need. Fields are
+//! packed from the ISA XML: exact fields take their enum value, caller fields
+//! take the given number or enum name, and fields with a default use it.
+
+use crate::isa::Isa;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Value<'a> {
+    Num(u64),
+    Name(&'a str),
+}
+
+#[derive(Debug)]
+pub struct AsmError(pub String);
+
+impl fmt::Display for AsmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub struct Assembler {
+    isa: Isa,
+}
+
+impl Assembler {
+    pub fn new() -> Self {
+        Self { isa: Isa::load() }
+    }
+
+    pub fn with_isa(isa: Isa) -> Self {
+        Self { isa }
+    }
+
+    pub fn isa(&self) -> &Isa {
+        &self.isa
+    }
+
+    fn field_value(&self, ty: &str, v: &str) -> Option<u64> {
+        self.isa.enum_value(ty, v).or_else(|| v.parse().ok())
+    }
+
+    /// Encode one instruction. `fields` are (XML field name, value) pairs.
+    pub fn encode(
+        &self,
+        name: &str,
+        variant: Option<&str>,
+        fields: &[(&str, Value)],
+    ) -> Result<u64, AsmError> {
+        let def = self.isa.instruction(name, variant).ok_or_else(|| {
+            AsmError(format!("unknown instruction {name} {variant:?} for arch"))
+        })?;
+
+        let mut word = 0u64;
+        for f in &def.fields {
+            let val = if let Some(exact) = &f.exact {
+                self.field_value(&f.ty, exact)
+                    .ok_or_else(|| AsmError(format!("unknown enum {}::{exact}", f.ty)))?
+            } else if let Some((_, v)) = fields.iter().find(|(n, _)| *n == f.name) {
+                match v {
+                    Value::Num(n) => *n,
+                    Value::Name(s) => self.field_value(&f.ty, s).ok_or_else(|| {
+                        AsmError(format!("unknown enum {}::{s}", f.ty))
+                    })?,
+                }
+            } else if let Some(d) = &f.default {
+                self.field_value(&f.ty, d)
+                    .ok_or_else(|| AsmError(format!("unknown enum {}::{d}", f.ty)))?
+            } else {
+                return Err(AsmError(format!(
+                    "missing field {} on {name}{}",
+                    f.name,
+                    variant.map(|v| format!("/{v}")).unwrap_or_default()
+                )));
+            };
+
+            if f.width < 64 && val >= (1u64 << f.width) {
+                return Err(AsmError(format!(
+                    "value {val:#x} does not fit field {} ({} bits)",
+                    f.name, f.width
+                )));
+            }
+            word |= val << f.pos;
+        }
+        Ok(word)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nop_with_end_flow() {
+        let asm = Assembler::new();
+        let word = asm
+            .encode("NOP", None, &[("flow", Value::Name("end"))])
+            .unwrap();
+        // From isa-v9-v14.xml for arch 10:
+        //   dest_width_m::none = 3 at bit 46
+        //   N0_opcode1_t::NOP = 0 at bit 48
+        //   instruction_class_t::N0 = 0 at bit 52
+        //   fau_page_index = 0 at bit 57
+        //   flow_control_m::end = 15 at bit 59
+        assert_eq!(word, (3u64 << 46) | (15u64 << 59));
+    }
+
+    #[test]
+    fn iadd_imm_i32_field_placement() {
+        let asm = Assembler::new();
+        let word = asm
+            .encode(
+                "IADD_IMM",
+                Some("i32"),
+                &[
+                    ("src0", Value::Num(0)),
+                    ("dest_register_index", Value::Num(1)),
+                    ("imm1w", Value::Num(0x3f80_0000)),
+                    ("dest_width", Value::Name("none")),
+                    ("flow", Value::Name("none")),
+                    ("fau_page_index", Value::Num(0)),
+                ],
+            )
+            .unwrap();
+        // Field placement from the XML: imm1w at bit 8 (32 bits),
+        // dest_register_index at bit 40 (6 bits), flow at bit 59.
+        assert_eq!((word >> 8) & 0xffff_ffff, 0x3f80_0000);
+        assert_eq!((word >> 40) & 0x3f, 1);
+        assert_eq!((word >> 59) & 0xf, 0);
+    }
+
+    #[test]
+    fn missing_field_is_an_error() {
+        let asm = Assembler::new();
+        assert!(asm.encode("IADD_IMM", Some("i32"), &[]).is_err());
+        assert!(asm.encode("NOT_AN_INSTRUCTION", None, &[]).is_err());
+    }
+}

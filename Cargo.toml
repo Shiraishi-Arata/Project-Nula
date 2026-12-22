@@ -6,3 +6,4 @@ description = "An independent user-space driver for the ARM Mali-G610 (CSF/kbase
 
 [dependencies]
 libc = "0.2"
+quick-xml = "0.31"

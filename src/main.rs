@@ -5,6 +5,8 @@
 //! Milestone 2a (queue): create a queue group, register/bind a command queue
 //! and map its USER_IO pages.
 
+mod asm;
+mod isa;
 mod kbase;
 
 use kbase::*;
@@ -752,6 +754,39 @@ fn heaptest() -> io::Result<()> {
     Ok(())
 }
 
+
+/// Milestone 3c: assemble Valhall instructions from the ISA description.
+fn asmtest() -> io::Result<()> {
+    let asm = asm::Assembler::new();
+    let words: Vec<u64> = vec![
+        asm.encode("NOP", None, &[("flow", asm::Value::Name("end"))])
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.0))?,
+        asm.encode(
+            "IADD_IMM",
+            Some("i32"),
+            &[
+                ("src0", asm::Value::Num(0)),
+                ("dest_register_index", asm::Value::Num(1)),
+                ("imm1w", asm::Value::Num(0x3f80_0000)),
+                ("dest_width", asm::Value::Name("none")),
+                ("flow", asm::Value::Name("none")),
+                ("fau_page_index", asm::Value::Num(0)),
+            ],
+        )
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.0))?,
+    ];
+
+    let mut bytes = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        println!("word {i}: 0x{w:016x}");
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    let path = "/tmp/nula-shader.bin";
+    std::fs::write(path, &bytes)?;
+    println!("wrote {} words to {path}", words.len());
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -761,6 +796,7 @@ fn main() {
         "waittest" => waittest(),
         "exectest" => exectest(),
         "heaptest" => heaptest(),
+        "asmtest" => asmtest(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
