@@ -995,7 +995,7 @@ fn rendertest() -> io::Result<()> {
     let mut bind = CsQueueBind {
         buffer_gpu_addr: ring_va,
         group_handle,
-        csi_index: 0,
+        csi_index: 1,
         padding: [0; 6],
     };
     dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
