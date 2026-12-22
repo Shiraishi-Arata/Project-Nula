@@ -1168,6 +1168,127 @@ fn rendertest() -> io::Result<()> {
     }
 }
 
+
+/// Register-index boundary test: write r62, r63, r64 and r122, then a sync.
+fn regtest() -> io::Result<()> {
+    let dev = handshake()?;
+    let ps = page_size();
+
+    let ring_size = 64 * 1024;
+    let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
+    unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+
+    let mut group = CsGroupCreate {
+        tiler_mask: 1,
+        fragment_mask: !0u64,
+        compute_mask: !0u64,
+        cs_min: 1,
+        priority: 0,
+        tiler_max: 1,
+        fragment_max: 64,
+        compute_max: 64,
+        csi_handlers: 0,
+        ..Default::default()
+    };
+    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+    let group_handle = (group.tiler_mask & 0xff) as u8;
+
+    let mut reg = CsQueueRegister {
+        buffer_gpu_addr: ring_va,
+        buffer_size: ring_size as u32,
+        priority: 0,
+        padding: [0; 3],
+    };
+    dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+
+    let mut bind = CsQueueBind {
+        buffer_gpu_addr: ring_va,
+        group_handle,
+        csi_index: 0,
+        padding: [0; 6],
+    };
+    dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+    let user_io_handle = bind.buffer_gpu_addr;
+
+    let user_io_size = CS_USER_IO_PAGES * ps;
+    let user_io = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            user_io_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            user_io_handle as libc::off_t,
+        ) as *mut u8
+    };
+    if user_io == libc::MAP_FAILED as *mut u8 {
+        return Err(io::Error::last_os_error());
+    }
+    let input = unsafe { user_io.add(ps) };
+    let output = unsafe { user_io.add(2 * ps) };
+
+    let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+
+    let regs = [62u8, 63, 64, 122];
+    let mut stream: Vec<u8> = Vec::new();
+    for r in regs {
+        stream.extend_from_slice(&move32(r, 1));
+    }
+    stream.extend_from_slice(&move48(8, done_va));
+    stream.extend_from_slice(&move32(9, 0));
+    stream.extend_from_slice(&move32(10, 1));
+    stream.extend_from_slice(&sync_add32(0, 10, 8));
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr, stream.len());
+        cache_clean(ring_ptr, stream.len());
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(stream.len() as u64);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut kick = CsQueueKick {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+
+    let done = unsafe { slice::from_raw_parts(done_ptr, ps) };
+    let mut seen = 0u32;
+    for _ in 0..200 {
+        unsafe { cache_invalidate(done_ptr, 4) };
+        seen = done[0] as u32;
+        if seen != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let extract = unsafe {
+        cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+        (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+    };
+    println!("regtest: wrote {regs:?} then sync; extract={extract} done={seen}");
+    // Each pushed instruction is 16 bytes (the 64-bit CS instruction
+    // followed by a zero NOP word), so the retired count is extract / 16.
+    println!("  boundary: {}",
+        match extract / 16 {
+            0 => "r62 did not retire",
+            1 => "r63 did not retire",
+            2 => "r64 did not retire",
+            3 => "r122 did not retire (kernel register region)",
+            _ => "all register writes retired",
+        });
+
+    unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
+    let mut term = CsQueueTerminate { buffer_gpu_addr: ring_va };
+    dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
+    let mut group_term = CsGroupTerminate { group_handle, padding: [0; 7] };
+    dev.ioctl(CS_GROUP_TERMINATE, &mut group_term)?;
+    unsafe {
+        libc::munmap(ring_ptr as *mut libc::c_void, ring_size);
+        libc::munmap(done_ptr as *mut libc::c_void, ps);
+    }
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -1179,6 +1300,7 @@ fn main() {
         "heaptest" => heaptest(),
         "fragtest" => fragtest(),
         "rendertest" => rendertest(),
+        "regtest" => regtest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
         other => {
