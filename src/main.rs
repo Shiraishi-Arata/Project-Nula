@@ -642,6 +642,81 @@ fn waittest() -> io::Result<()> {
     }
 }
 
+
+/// Milestone 3a: executable shader memory (EXEC_VA / BASE_MEM_PROT_GPU_EX).
+fn exectest() -> io::Result<()> {
+    let dev = handshake()?;
+    let ps = page_size();
+
+    // 4 GiB executable zone is the kernel maximum; EPERM/EINVAL means the
+    // zone already exists (CSF >= 1.9 creates it at context creation).
+    match dev.mem_exec_init((4u64 << 30) / ps as u64) {
+        Ok(()) => println!("exec region initialised"),
+        Err(e) if e.raw_os_error() == Some(libc::EPERM)
+            || e.raw_os_error() == Some(libc::EINVAL) =>
+        {
+            println!("exec region already present ({e})")
+        }
+        Err(e) => return Err(e),
+    }
+
+    // Executable allocation: GPU_EX, no GPU write (W^X), not SAME_VA.
+    let mut alloc = MemAlloc {
+        va_pages: 1,
+        commit_pages: 1,
+        extension: 0,
+        flags: MEM_PROT_CPU_RD | MEM_PROT_CPU_WR | MEM_PROT_GPU_RD | MEM_PROT_GPU_EX,
+    };
+    dev.ioctl(MEM_ALLOC, &mut alloc)?;
+    let gpu_va = alloc.out_gpu_va();
+    let out_flags = alloc.out_flags();
+    println!("exec BO: gpu_va 0x{gpu_va:x}, out flags 0x{out_flags:x}");
+
+    let mut prot = libc::PROT_READ | libc::PROT_WRITE;
+    let mut ptr = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            ps,
+            prot,
+            libc::MAP_SHARED,
+            dev.fd(),
+            gpu_va as libc::off_t,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        prot = libc::PROT_READ;
+        ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                ps,
+                prot,
+                libc::MAP_SHARED,
+                dev.fd(),
+                gpu_va as libc::off_t,
+            )
+        };
+    }
+    if ptr == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    println!("exec BO mapped at {ptr:p} (prot 0x{prot:x})");
+
+    // Prove the mapping: write (if writable) and read back the first bytes.
+    let bytes = unsafe { slice::from_raw_parts_mut(ptr as *mut u8, ps) };
+    let writable = prot & libc::PROT_WRITE != 0;
+    if writable {
+        bytes[..4].copy_from_slice(&[0x1f, 0x20, 0x03, 0xd5]); // aarch64 nop
+    }
+    println!(
+        "exec BO read-back: {:02x?} (writable: {writable})",
+        &bytes[..4]
+    );
+
+    unsafe { libc::munmap(ptr, ps) };
+    println!("exectest done");
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -649,6 +724,7 @@ fn main() {
         "submit" => submit(),
         "synctest" => synctest(),
         "waittest" => waittest(),
+        "exectest" => exectest(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");

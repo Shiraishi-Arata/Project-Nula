@@ -75,6 +75,7 @@ pub const MEM_PROT_CPU_WR: u64 = 1 << 1;
 pub const MEM_PROT_GPU_RD: u64 = 1 << 2;
 pub const MEM_PROT_GPU_WR: u64 = 1 << 3;
 pub const MEM_UNCACHED_GPU: u64 = 1 << 21;
+pub const MEM_PROT_GPU_EX: u64 = 1 << 4;
 
 /// Input is four u64s; output overlays `flags` at 0 and `gpu_va` at 8.
 #[repr(C)]
@@ -93,6 +94,12 @@ impl MemAlloc {
     pub fn out_gpu_va(&self) -> u64 {
         self.commit_pages
     }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct MemExecInit {
+    pub va_pages: u64,
 }
 
 #[repr(C)]
@@ -185,6 +192,7 @@ pub const SET_FLAGS: u64 = iow::<SetFlags>(KBASE_IOCTL_TYPE, 1);
 pub const GET_GPUPROPS: u64 = iow::<GpuProps>(KBASE_IOCTL_TYPE, 3);
 pub const MEM_ALLOC: u64 = iowr::<MemAlloc>(KBASE_IOCTL_TYPE, 5);
 pub const MEM_FREE: u64 = iow::<MemFree>(KBASE_IOCTL_TYPE, 7);
+pub const MEM_EXEC_INIT: u64 = iow::<MemExecInit>(KBASE_IOCTL_TYPE, 38);
 pub const CS_QUEUE_REGISTER: u64 = iow::<CsQueueRegister>(KBASE_IOCTL_TYPE, 36);
 pub const CS_QUEUE_KICK: u64 = iow::<CsQueueKick>(KBASE_IOCTL_TYPE, 37);
 pub const CS_QUEUE_BIND: u64 = iowr::<CsQueueBind>(KBASE_IOCTL_TYPE, 39);
@@ -256,6 +264,13 @@ impl Device {
     /// Allocate a GPU+CPU buffer and map it. Returns (mapping, gpu_va).
     pub fn alloc_map(&self, size: usize) -> io::Result<(*mut u8, u64)> {
         self.alloc_map_flags(size, 0)
+    }
+
+    /// Initialise the executable (EXEC_VA) region.
+    pub fn mem_exec_init(&self, pages: u64) -> io::Result<()> {
+        let mut req = MemExecInit { va_pages: pages };
+        self.ioctl(MEM_EXEC_INIT, &mut req)?;
+        Ok(())
     }
 
     /// Same, with extra kbase allocation flags (e.g. GPU-uncached memory).
