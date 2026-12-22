@@ -1063,12 +1063,20 @@ fn rendertest() -> io::Result<()> {
     // Subqueue context pointer goes in the driver register pair 90:91 on
     // v10 (122:123 is the v12+ location) before HEAP_SET.
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
+    // Tiler heap descriptor: the firmware tracks the heap through it.
+    let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
     unsafe {
         std::ptr::write_bytes(ctx_ptr, 0, ps);
-        // subqueue context: syncobjs pointer first (the firmware reads it)
+        std::ptr::write_bytes(hdesc_ptr, 0, ps);
+        // subqueue context: syncobjs at 0, render.tiler_heap at 48
+        // (syncobjs 8 + iter_sb 4 + last_error 4 + reg_dump_addr 8 +
+        //  desc_ringbuf 24)
         (ctx_ptr as *mut u64).write_unaligned(done_va);
+        (ctx_ptr.add(48) as *mut u64).write_unaligned(hdesc_va);
         cache_clean(ctx_ptr, 64);
+        cache_clean(hdesc_ptr, 64);
     }
+    println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
     push(&mut stream, move48(90, ctx_va));
     push(&mut stream, move32(91, 0));
     push(&mut stream, move48(12, heap_ctx));
