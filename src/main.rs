@@ -1189,6 +1189,16 @@ fn rendertest() -> io::Result<()> {
         (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
     };
     println!("completion sync: done={seen} extract={extract}/{cmd_len}");
+    // The CS output page carries the firmware's own status words.
+    let out_page = unsafe { slice::from_raw_parts(output, ps) };
+    let mut status = Vec::new();
+    for (i, chunk) in out_page.chunks(4).enumerate() {
+        let v = u32::from_le_bytes(chunk.try_into().unwrap());
+        if v != 0 {
+            status.push(format!("0x{:03x}=0x{:x}", i * 4, v));
+        }
+    }
+    println!("output status words: {}", status.join(" "));
 
     unsafe { cache_invalidate(rt_ptr, 64) };
     let rt_bytes = unsafe { slice::from_raw_parts(rt_ptr, 64) };
