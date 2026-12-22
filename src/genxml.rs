@@ -235,6 +235,39 @@ mod tests {
     }
 
     #[test]
+    fn fragment_register_map() {
+        let g = GenXml::load();
+        // The fragment job state is described by the FRAGMENT SR enum.
+        let regs = &g.enums["FRAGMENT SR"];
+        let get = |n: &str| regs.iter().find(|(name, _)| name == n).unwrap().1;
+        assert_eq!(get("FBD_POINTER"), 40);
+        assert_eq!(get("BBOX_MIN"), 42);
+        assert_eq!(get("BBOX_MAX"), 43);
+    }
+
+    #[test]
+    fn shader_environment() {
+        let g = GenXml::load();
+        let words = g
+            .pack(
+                "Shader Environment",
+                &[
+                    ("Attribute offset", Value::Num(0)),
+                    ("FAU count", Value::Num(8)),
+                    ("Resources", Value::Num(0x1000)),
+                    ("Shader", Value::Num(0x800000002000)),
+                    ("Thread storage", Value::Num(0x2000)),
+                    ("FAU", Value::Num(0x3000)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(words[1] & 0xff, 8); // FAU count at word 1
+        assert_eq!(words[8], 0x1000); // Resources at word 8
+        assert_eq!(words[10] as u64 | ((words[11] as u64) << 32), 0x800000002000);
+        assert_eq!(words[14], 0x3000); // FAU at word 14
+    }
+
+    #[test]
     fn framebuffer_parameters_width_height() {
         let g = GenXml::load();
         let def = g.structs.get("Framebuffer Parameters").unwrap();
