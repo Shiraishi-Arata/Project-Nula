@@ -1026,14 +1026,22 @@ fn rendertest() -> io::Result<()> {
 
     let mut stream: Vec<u8> = Vec::new();
     let mut push = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
-    push(&mut stream, move48(12, heap_ctx));
-    push(&mut stream, move32(13, 0));
-    let heap_set = g
-        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(12))])
+    // Scoreboard entry for asynchronous ops: endpoint iter 0 -> LS slot.
+    let sb = g
+        .pack(
+            "CS SET_SB_ENTRY",
+            &[
+                ("Endpoint entry", genxml::Value::Num(3)),
+                ("Other Entry", genxml::Value::Num(0)),
+            ],
+        )
         .map_err(err)?;
-    for word in &heap_set {
+    for word in &sb {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // HEAP_SET is left out for now: it blocks until the queue context is
+    // fully initialised (see the wip commit notes).
+    let _ = heap_ctx;
     push(&mut stream, move48(40, fbd_va));
     push(&mut stream, move32(41, 0));
     push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
