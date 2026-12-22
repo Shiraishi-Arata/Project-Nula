@@ -74,6 +74,7 @@ pub const MEM_PROT_CPU_RD: u64 = 1 << 0;
 pub const MEM_PROT_CPU_WR: u64 = 1 << 1;
 pub const MEM_PROT_GPU_RD: u64 = 1 << 2;
 pub const MEM_PROT_GPU_WR: u64 = 1 << 3;
+pub const MEM_UNCACHED_GPU: u64 = 1 << 21;
 
 /// Input is four u64s; output overlays `flags` at 0 and `gpu_va` at 8.
 #[repr(C)]
@@ -254,15 +255,24 @@ impl Device {
 
     /// Allocate a GPU+CPU buffer and map it. Returns (mapping, gpu_va).
     pub fn alloc_map(&self, size: usize) -> io::Result<(*mut u8, u64)> {
+        self.alloc_map_flags(size, 0)
+    }
+
+    /// Same, with extra kbase allocation flags (e.g. GPU-uncached memory).
+    pub fn alloc_map_flags(&self, size: usize, extra: u64) -> io::Result<(*mut u8, u64)> {
         let page_size = page_size();
         let pages = size.div_ceil(page_size) as u64;
         let mut alloc = MemAlloc {
             va_pages: pages,
             commit_pages: pages,
             extension: 0,
-            flags: MEM_PROT_CPU_RD | MEM_PROT_CPU_WR | MEM_PROT_GPU_RD | MEM_PROT_GPU_WR,
+            flags: MEM_PROT_CPU_RD | MEM_PROT_CPU_WR | MEM_PROT_GPU_RD | MEM_PROT_GPU_WR
+                | extra,
         };
         self.ioctl(MEM_ALLOC, &mut alloc)?;
+        if extra != 0 {
+            println!("mem_alloc flags: requested 0x{extra:x}, out 0x{:x}", alloc.out_flags());
+        }
         let cookie = alloc.out_gpu_va();
         let ptr = unsafe {
             libc::mmap(

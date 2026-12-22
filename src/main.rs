@@ -477,12 +477,178 @@ fn synctest() -> io::Result<()> {
     }
 }
 
+
+/// SYNC_WAIT32: block the stream until the value at the address register
+/// satisfies the condition against the data register.
+fn sync_wait32(cond: u8, data_reg: u8, addr_reg: u8) -> [u8; 16] {
+    instr(((cond as u64) << 28)
+        | ((data_reg as u64) << 32)
+        | ((addr_reg as u64) << 40)
+        | (39 << 56))
+}
+
+const COND_GEQUAL: u8 = 5;
+
+/// Submit a stream that waits on a CPU-written value, then writes a second one.
+fn waittest() -> io::Result<()> {
+    let dev = handshake()?;
+    let ps = page_size();
+
+    // GPU-uncached memory: the firmware poll must observe CPU writes.
+    let (target_ptr, target_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+    let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+    unsafe {
+        std::ptr::write_bytes(target_ptr, 0, ps);
+        std::ptr::write_bytes(done_ptr, 0, ps);
+    }
+    let target = unsafe { slice::from_raw_parts_mut(target_ptr, ps) };
+    let done = unsafe { slice::from_raw_parts_mut(done_ptr, ps) };
+    println!("wait target va 0x{target_va:x}, done target va 0x{done_va:x}");
+
+    let ring_size = 64 * 1024;
+    let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
+    unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+
+    let mut group = CsGroupCreate {
+        tiler_mask: 1,
+        fragment_mask: !0u64,
+        compute_mask: !0u64,
+        cs_min: 1,
+        priority: 0,
+        tiler_max: 1,
+        fragment_max: 64,
+        compute_max: 64,
+        csi_handlers: 0,
+        ..Default::default()
+    };
+    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+    let group_handle = (group.tiler_mask & 0xff) as u8;
+
+    let mut reg = CsQueueRegister {
+        buffer_gpu_addr: ring_va,
+        buffer_size: ring_size as u32,
+        priority: 0,
+        padding: [0; 3],
+    };
+    dev.ioctl(CS_QUEUE_REGISTER, &mut reg)?;
+
+    let mut bind = CsQueueBind {
+        buffer_gpu_addr: ring_va,
+        group_handle,
+        csi_index: 0,
+        padding: [0; 6],
+    };
+    dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
+    let user_io_handle = bind.buffer_gpu_addr;
+
+    let user_io_size = CS_USER_IO_PAGES * ps;
+    let user_io = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            user_io_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            dev.fd(),
+            user_io_handle as libc::off_t,
+        ) as *mut u8
+    };
+    if user_io == libc::MAP_FAILED as *mut u8 {
+        return Err(io::Error::last_os_error());
+    }
+    let input = unsafe { user_io.add(ps) };
+    let output = unsafe { user_io.add(2 * ps) };
+
+    // wait until target >= 1, then done += 5
+    let stream: Vec<[u8; 16]> = vec![
+        move48(8, target_va),
+        move32(10, 1),
+        sync_wait32(COND_GEQUAL, 10, 8),
+        move48(8, done_va),
+        move32(10, 5),
+        sync_add32(0, 10, 8),
+    ];
+    let mut off = 0usize;
+    for ins in &stream {
+        unsafe { std::ptr::copy_nonoverlapping(ins.as_ptr(), ring_ptr.add(off), 16) };
+        off += 16;
+    }
+    unsafe { cache_clean(ring_ptr, off) };
+
+    let cmd_len = off as u64;
+    unsafe {
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut kick = CsQueueKick {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+
+    // Release the wait from the CPU after 300 ms.
+    let release_addr = target_ptr as usize;
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        unsafe {
+            let p = release_addr as *mut u8;
+            (p as *mut u32).write_volatile(1);
+            cache_clean(p, 4);
+        }
+    });
+
+    let read_extract = || unsafe {
+        cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+        (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let blocked_extract = read_extract();
+
+    let mut seen = 0u32;
+    for _ in 0..300 {
+        unsafe { cache_invalidate(done_ptr, 4) };
+        seen = done[0] as u32;
+        if seen != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = release.join();
+    let final_extract = read_extract();
+    println!("extract while waiting: {blocked_extract} (wait starts at 32)");
+    println!("done value after release: {seen} (extract={final_extract})");
+    let ok = seen == 5 && blocked_extract < cmd_len;
+
+    unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
+    let mut term = CsQueueTerminate {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
+    let mut group_term = CsGroupTerminate {
+        group_handle,
+        padding: [0; 7],
+    };
+    dev.ioctl(CS_GROUP_TERMINATE, &mut group_term)?;
+    unsafe {
+        libc::munmap(ring_ptr as *mut libc::c_void, ring_size);
+        libc::munmap(target_ptr as *mut libc::c_void, ps);
+        libc::munmap(done_ptr as *mut libc::c_void, ps);
+    }
+
+    if ok {
+        println!("waittest done");
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::Other, "sync wait did not behave"))
+    }
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
         "queue" => queue(),
         "submit" => submit(),
         "synctest" => synctest(),
+        "waittest" => waittest(),
         "probe" => probe(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
