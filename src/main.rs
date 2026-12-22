@@ -1055,6 +1055,14 @@ fn rendertest() -> io::Result<()> {
     for word in &sb {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // The ring wrapper waits on the deferred-sync scoreboard slot (1) before
+    // it touches the heap.
+    let wait = g
+        .pack("CS WAIT", &[("Wait Mask", genxml::Value::Num(2))])
+        .map_err(err)?;
+    for word in &wait {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     // The reference ring wrapper declares the subqueue resources before it
     // touches the kernel-owned register region.
     for word in &req {
