@@ -1101,6 +1101,31 @@ fn rendertest() -> io::Result<()> {
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // The reference wrapper always drains the heap operation with a cache
+    // flush and a wait on the LS scoreboard.
+    push(&mut stream, move32(94, 1));
+    let flush = g
+        .pack(
+            "CS FLUSH_CACHE2",
+            &[
+                ("L2 Flush Mode", genxml::Value::Name("Clean and invalidate")),
+                ("LSC Flush Mode", genxml::Value::Name("Clean and invalidate")),
+                ("Other Flush Mode", genxml::Value::Name("Invalidate")),
+                ("Wait Mask", genxml::Value::Num(0)),
+                ("Latest Flush ID", genxml::Value::Num(94)),
+                ("Signal slot", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &flush {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let wait_ls = g
+        .pack("CS WAIT", &[("Wait Mask", genxml::Value::Num(1))])
+        .map_err(err)?;
+    for word in &wait_ls {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     // r40 is the Framebuffer pointer descriptor, not a raw address:
     // type bit 0, render target count bits 2..5, address >> 6 above.
     let fbd_desc = g
