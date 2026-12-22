@@ -1055,9 +1055,20 @@ fn rendertest() -> io::Result<()> {
     for word in &sb {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    // HEAP_SET is left out for now: it blocks until the queue context is
-    // fully initialised (see the wip commit notes).
-    let _ = heap_ctx;
+    // Subqueue context pointer goes in the kernel register pair 122:123
+    // (v10) before HEAP_SET.
+    let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(ctx_ptr, 0, ps) };
+    push(&mut stream, move48(122, ctx_va));
+    push(&mut stream, move32(123, 0));
+    push(&mut stream, move48(12, heap_ctx));
+    push(&mut stream, move32(13, 0));
+    let heap_set = g
+        .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(12))])
+        .map_err(err)?;
+    for word in &heap_set {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     push(&mut stream, move48(40, fbd_va));
     push(&mut stream, move32(41, 0));
     push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
