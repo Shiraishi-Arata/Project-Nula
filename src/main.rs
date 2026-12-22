@@ -806,7 +806,7 @@ fn fragtest() -> io::Result<()> {
         row_stride: width * 4,
         surface_stride: width * height * 4,
     };
-    let words = frag::build_fbd(&g, width, height, &rt)
+    let words = frag::build_fbd(&g, width, height, &rt, 0)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     let fbd_size = words.len() * 4;
 
@@ -910,12 +910,23 @@ fn rendertest() -> io::Result<()> {
     unsafe { std::ptr::write_bytes(rt_ptr, 0, rt_size) };
     println!("render target: va 0x{rt_va:x}");
 
+    // Tiler context: polygon list, geometry buffer, heap.
+    let pl_size = 512 * 1024;
+    let (pl_ptr, pl_va) = dev.alloc_map(pl_size)?;
+    unsafe { std::ptr::write_bytes(pl_ptr, 0, pl_size) };
+    let (geom_ptr, geom_va) = dev.alloc_map(64 * 1024)?;
+    unsafe { std::ptr::write_bytes(geom_ptr, 0, 64 * 1024) };
+    let tiler_words =
+        frag::build_tiler_context(&g, pl_va, w, h, heap_ctx, geom_va).map_err(err)?;
+    let (tiler_ptr, tiler_va) = write_words(&dev, &tiler_words)?;
+    println!("tiler context: va 0x{tiler_va:x} polygon list 0x{pl_va:x}");
+
     let rt = frag::RenderTarget {
         base: rt_va,
         row_stride: w * 4,
         surface_stride: w * h * 4,
     };
-    let fbd_words = frag::build_fbd(&g, w, h, &rt).map_err(err)?;
+    let fbd_words = frag::build_fbd(&g, w, h, &rt, tiler_va).map_err(err)?;
     let (fbd_ptr, fbd_va) = write_words(&dev, &fbd_words)?;
     println!("FBD: va 0x{fbd_va:x}");
 
@@ -1123,6 +1134,9 @@ fn rendertest() -> io::Result<()> {
         libc::munmap(done_ptr as *mut libc::c_void, ps);
         libc::munmap(sh_ptr as *mut libc::c_void, ps);
         libc::munmap(rt_ptr as *mut libc::c_void, rt_size);
+        libc::munmap(pl_ptr as *mut libc::c_void, pl_size);
+        libc::munmap(geom_ptr as *mut libc::c_void, 64 * 1024);
+        libc::munmap(tiler_ptr as *mut libc::c_void, tiler_words.len() * 4);
     }
     let _ = dev.tiler_heap_term(heap_ctx);
     if seen != 0 {

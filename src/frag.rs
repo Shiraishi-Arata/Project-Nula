@@ -21,6 +21,7 @@ pub fn build_fbd(
     width: u32,
     height: u32,
     rt: &RenderTarget,
+    tiler: u64,
 ) -> Result<Vec<u32>, String> {
     let params = g.pack(
         "Framebuffer Parameters",
@@ -64,7 +65,7 @@ pub fn build_fbd(
             ("CRC Read Enable", Value::Num(0)),
             ("CRC Write Enable", Value::Num(0)),
             ("Z Clear", Value::Num(0)),
-            ("Tiler", Value::Num(0)),
+            ("Tiler", Value::Num(tiler)),
         ],
     )?;
 
@@ -156,7 +157,7 @@ mod tests {
             row_stride: 1280 * 4,
             surface_stride: 1280 * 720 * 4,
         };
-        let words = build_fbd(&g, 1280, 720, &rt).unwrap();
+        let words = build_fbd(&g, 1280, 720, &rt, 0).unwrap();
         assert_eq!(words.len(), FBD_HEADER_WORDS + RT_WORDS);
         // Width/height are stored minus one at word 8.
         assert_eq!(words[8] & 0xffff, 1279);
