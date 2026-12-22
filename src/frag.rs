@@ -104,9 +104,49 @@ pub fn build_fbd(
     Ok(words)
 }
 
+/// Build a Tiler Context for a fullscreen (no tiling) job.
+pub fn build_tiler_context(
+    g: &GenXml,
+    polygon_list: u64,
+    width: u32,
+    height: u32,
+    heap: u64,
+    geometry_buffer: u64,
+) -> Result<Vec<u32>, String> {
+    g.pack_with_zero_defaults(
+        "Tiler Context",
+        &[
+            ("Polygon List", Value::Num(polygon_list)),
+            ("Hierarchy Mask", Value::Num(0)),
+            ("Sample Pattern", Value::Name("Single-sampled")),
+            ("Sample test disable", Value::Num(0)),
+            ("First provoking vertex", Value::Num(0)),
+            ("FB Width", Value::Num(width as u64)),
+            ("FB Height", Value::Num(height as u64)),
+            ("Layer offset", Value::Num(0)),
+            ("Heap", Value::Num(heap)),
+            ("Geometry buffer size", Value::Num(65536)),
+            ("Geometry buffer", Value::Num(geometry_buffer)),
+            ("Completed top", Value::Num(0)),
+            ("Completed bottom", Value::Num(0)),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiler_context_layout() {
+        let g = GenXml::load();
+        let words = build_tiler_context(&g, 0x1000, 256, 256, 0x6000_0000, 0x2000).unwrap();
+        assert_eq!(words[0], 0x1000); // polygon list at word 0
+        assert_eq!(words[3] & 0xffff, 255); // width - 1
+        assert_eq!((words[3] >> 16) & 0xffff, 255); // height - 1
+        assert_eq!(words[6], 0x6000_0000); // heap
+        assert_eq!(words[8] & 0xfff, 16); // geometry buffer size >> 12
+    }
 
     #[test]
     fn fbd_single_rgba8_target() {

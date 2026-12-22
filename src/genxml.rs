@@ -15,6 +15,7 @@ pub struct FieldDef {
     pub start: u32,
     pub size: u32,
     pub ty: String,
+    pub exact: Option<String>,
     pub default: Option<String>,
     pub modifier: Option<(String, u32)>,
 }
@@ -84,6 +85,7 @@ impl GenXml {
                                     .and_then(|v| v.parse().ok())
                                     .unwrap_or(0),
                                 ty: attr(&e, b"type").unwrap_or_default(),
+                                exact: attr(&e, b"exact"),
                                 default: attr(&e, b"default"),
                                 modifier: attr(&e, b"modifier").and_then(|m| {
                                     let (kind, arg) = match m.split_once('(') {
@@ -165,6 +167,54 @@ impl GenXml {
         Ok(words)
     }
 
+    /// Like `pack`, but every field without an exact value or default and not
+    /// supplied gets a value that encodes to zero.  Useful for bring-up of
+    /// large descriptors where unknown fields are meant to be zero.
+    pub fn pack_with_zero_defaults(
+        &self,
+        struct_name: &str,
+        values: &[(&str, Value)],
+    ) -> Result<Vec<u32>, String> {
+        let mut filled: Vec<(String, Value)> =
+            values.iter().map(|(n, v)| (n.to_string(), *v)).collect();
+        let def = self
+            .structs
+            .get(struct_name)
+            .ok_or_else(|| format!("unknown struct {struct_name}"))?;
+        self.fill_zeros(def, "", &mut filled)?;
+        let refs: Vec<(&str, Value)> =
+            filled.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+        self.pack(struct_name, &refs)
+    }
+
+    fn fill_zeros(
+        &self,
+        def: &StructDef,
+        prefix: &str,
+        out: &mut Vec<(String, Value)>,
+    ) -> Result<(), String> {
+        for f in &def.fields {
+            let path = format!("{prefix}{}", f.name);
+            if let Some(sub) = self.structs.get(&f.ty) {
+                self.fill_zeros(sub, &format!("{path}."), out)?;
+            } else if f.exact.is_none()
+                && f.default.is_none()
+                && !out.iter().any(|(n, _)| *n == path)
+            {
+                let raw = match &f.modifier {
+                    Some((kind, arg)) => match kind.as_str() {
+                        "minus" => *arg as u64,
+                        "log2" => 1,
+                        _ => 0,
+                    },
+                    None => 0,
+                };
+                out.push((path, Value::Num(raw)));
+            }
+        }
+        Ok(())
+    }
+
     fn struct_extent(&self, def: &StructDef, base: u32, max_bit: &mut u32) {
         for f in &def.fields {
             let end = base + f.start + f.size;
@@ -205,7 +255,13 @@ impl GenXml {
                 self.pack_fields(sub, values, &format!("{path}."), base + f.start, words)?;
                 continue;
             }
-            let raw = if let Some(v) = self.lookup(values, &path) {
+            let raw = if let Some(exact) = &f.exact {
+                self.enum_value(&f.ty, exact)
+                    .or_else(|| exact.parse().ok())
+                    .ok_or_else(|| {
+                        format!("{exact:?} is neither an enum value of {} nor a number", f.ty)
+                    })?
+            } else if let Some(v) = self.lookup(values, &path) {
                 self.resolve(&f.ty, v)?
             } else if let Some(d) = &f.default {
                 match d.as_str() {
