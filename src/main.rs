@@ -1060,8 +1060,8 @@ fn rendertest() -> io::Result<()> {
     for word in &req {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    // Subqueue context pointer goes in the kernel register pair 122:123
-    // (v10) before HEAP_SET.
+    // Subqueue context pointer goes in the driver register pair 90:91 on
+    // v10 (122:123 is the v12+ location) before HEAP_SET.
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
     unsafe {
         std::ptr::write_bytes(ctx_ptr, 0, ps);
@@ -1069,8 +1069,8 @@ fn rendertest() -> io::Result<()> {
         (ctx_ptr as *mut u64).write_unaligned(done_va);
         cache_clean(ctx_ptr, 64);
     }
-    push(&mut stream, move48(122, ctx_va));
-    push(&mut stream, move32(123, 0));
+    push(&mut stream, move48(90, ctx_va));
+    push(&mut stream, move32(91, 0));
     push(&mut stream, move48(12, heap_ctx));
     push(&mut stream, move32(13, 0));
     let heap_set = g
