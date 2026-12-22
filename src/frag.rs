@@ -151,6 +151,16 @@ pub fn build_blend(g: &GenXml) -> Result<Vec<u32>, String> {
     )
 }
 
+/// Minimal complete fragment program from the reference driver dump:
+///   mov r0, 1.0; mov r1, 0; mov r2, 0; mov r3, 1.0;
+///   blend.slot1.v4.f32.end @r0:r1:r2:r3, u9, r60, target:0
+/// The blend descriptor comes from FAU constant u9, the tile buffer
+/// descriptor from r60 (set by the hardware).
+pub const MINIMAL_BLEND_SHADER: [u32; 10] = [
+    0x000000d0, 0x0091c000, 0x000000c0, 0x0091c100, 0x000000c0,
+    0x0091c200, 0x000000d0, 0x4891c300, 0x723c0092, 0x787f4008,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

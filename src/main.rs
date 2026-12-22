@@ -930,18 +930,23 @@ fn rendertest() -> io::Result<()> {
     let (fbd_ptr, fbd_va) = write_words(&dev, &fbd_words)?;
     println!("FBD: va 0x{fbd_va:x}");
 
-    // Executable shader: NOP with flow=end.
+    // Executable shader: minimal BLEND program writing red.
     let (sh_ptr, sh_va) = alloc_exec(&dev, ps)?;
-    let asmb = asm::Assembler::new();
-    let nop_end = asmb
-        .encode("NOP", None, &[("flow", asm::Value::Name("end"))])
-        .map_err(|e| err(e.0))?;
     unsafe {
         std::ptr::write_bytes(sh_ptr, 0, ps);
-        (sh_ptr as *mut u64).write_unaligned(nop_end);
-        cache_clean(sh_ptr, 8);
+        for (i, w) in frag::MINIMAL_BLEND_SHADER.iter().enumerate() {
+            (sh_ptr as *mut u32).add(i).write_unaligned(*w);
+        }
+        cache_clean(sh_ptr, frag::MINIMAL_BLEND_SHADER.len() * 4);
     }
-    println!("shader: va 0x{sh_va:x} NOP.end=0x{nop_end:x}");
+    println!("shader: va 0x{sh_va:x} BLEND.end target 0");
+
+    // FAU page: blend descriptor at constant u9 (offset 9 * 8 bytes).
+    let mut fau = vec![0u32; 32];
+    let blend = frag::build_blend(&g).map_err(err)?;
+    fau[18..18 + blend.len()].copy_from_slice(&blend);
+    let (fau_ptr, fau_va) = write_words(&dev, &fau)?;
+    println!("FAU: va 0x{fau_va:x} blend at u9");
 
     // Draw descriptor: zeros except the Shader Environment at word 16.
     let mut dcd = vec![0u32; 32];
@@ -950,11 +955,11 @@ fn rendertest() -> io::Result<()> {
             "Shader Environment",
             &[
                 ("Attribute offset", genxml::Value::Num(0)),
-                ("FAU count", genxml::Value::Num(0)),
+                ("FAU count", genxml::Value::Num(16)),
                 ("Resources", genxml::Value::Num(0)),
                 ("Shader", genxml::Value::Num(sh_va)),
                 ("Thread storage", genxml::Value::Num(0)),
-                ("FAU", genxml::Value::Num(0)),
+                ("FAU", genxml::Value::Num(fau_va)),
             ],
         )
         .map_err(err)?;
@@ -1122,6 +1127,11 @@ fn rendertest() -> io::Result<()> {
     };
     println!("completion sync: done={seen} extract={extract}/{cmd_len}");
 
+    unsafe { cache_invalidate(rt_ptr, 64) };
+    let rt_bytes = unsafe { slice::from_raw_parts(rt_ptr, 64) };
+    println!("render target first pixels: {:02x?}", rt_bytes);
+    let coloured = rt_bytes.iter().any(|b| *b != 0);
+
     unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
     let mut term = CsQueueTerminate { buffer_gpu_addr: ring_va };
     dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;
@@ -1140,7 +1150,7 @@ fn rendertest() -> io::Result<()> {
     }
     let _ = dev.tiler_heap_term(heap_ctx);
     if seen != 0 {
-        println!("rendertest submitted");
+        println!("rendertest submitted, colour written: {coloured}");
         Ok(())
     } else {
         Err(io::Error::new(io::ErrorKind::TimedOut, "fragment job did not complete"))
