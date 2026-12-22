@@ -1,0 +1,8 @@
+[package]
+name = "nula"
+version = "0.1.0"
+edition = "2021"
+description = "An independent user-space driver for the ARM Mali-G610 (CSF/kbase)"
+
+[dependencies]
+libc = "0.2"

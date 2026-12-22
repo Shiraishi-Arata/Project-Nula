@@ -1,7 +1,7 @@
 # mali-drv
 
 An independent user-space driver for the ARM Mali-G610 (CSF/Valhall, kbase) on Android,
-written from the kbase uAPI up instead of building on PanVK.
+written in Rust from the kbase uAPI up instead of building on PanVK.
 
 ## Why
 
@@ -40,7 +40,12 @@ client (zink / GL / Vulkan app)
 
 ## Status
 
-- `src/probe.c` - milestone 1. Build: `make`, run on the device as root in the chroot.
+- `src/main.rs` + `src/kbase.rs` - milestones 1 and 2a in Rust.
+  - `nula probe` - handshake, GPU properties, BO allocate/map/verify.
+  - `nula queue` - queue group create, queue register/bind, USER_IO mapping.
+- Build: `cargo build --release --target aarch64-unknown-linux-gnu`
+  (linker configured in `.cargo/config.toml`), then run the binary on the
+  device inside the chroot.
 
 ## Notes
 
