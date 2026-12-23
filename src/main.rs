@@ -1091,6 +1091,9 @@ fn rendertest() -> io::Result<()> {
     //   HEAP_SET r66
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
     let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
+    // Tile descriptor ring buffer shared by the VT tiler and the fragment
+    // queue (RENDER_DESC_RINGBUF_SIZE = 512 KiB in the reference driver).
+    let (tdesc_ptr, tdesc_va) = dev.alloc_map(512 * 1024)?;
     // Reference descriptor (PanVK kbase): size is one chunk, bottom starts
     // 64 bytes into the base and top ends at base + chunk size.
     let heap_desc_words = g
@@ -1110,11 +1113,23 @@ fn rendertest() -> io::Result<()> {
         for (i, w) in heap_desc_words.iter().enumerate() {
             (hdesc_ptr as *mut u32).add(i).write_unaligned(*w);
         }
-        // subqueue context: syncobjs at 0, render.tiler_heap at 48
+        std::ptr::write_bytes(tdesc_ptr, 0, 512 * 1024);
+        // subqueue context layout (PAN_ARCH 10):
+        //   0  syncobjs               (pointer to the sync object array)
+        //   24 render.desc_ringbuf    { syncobj, ptr, pos, pad }
+        //   48 render.tiler_heap
+        //   56 render.geom_buf       (address | size >> 12)
         (ctx_ptr as *mut u64).write_unaligned(done_va);
+        (ctx_ptr.add(24) as *mut u64).write_unaligned(done_va + 192);
+        (ctx_ptr.add(32) as *mut u64).write_unaligned(tdesc_va);
+        (ctx_ptr.add(40) as *mut u32).write_unaligned(0);
         (ctx_ptr.add(48) as *mut u64).write_unaligned(hdesc_va);
+        (ctx_ptr.add(56) as *mut u64).write_unaligned(geom_va | ((64 * 1024) >> 12));
+        // The reference driver starts every sync object at 1.
+        (done_ptr.add(192) as *mut u64).write_unaligned(1);
         cache_clean(ctx_ptr, 64);
         cache_clean(hdesc_ptr, 64);
+        cache_clean(done_ptr.add(192), 8);
     }
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
 
@@ -1392,6 +1407,9 @@ fn rendertest() -> io::Result<()> {
         (frag_output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
     };
     println!("completion sync: done={seen} extract={extract}/{cmd_len} frag_extract={frag_extract}/{frag_len}");
+    unsafe { cache_invalidate(tdesc_ptr, 64) };
+    let tdesc = unsafe { slice::from_raw_parts(tdesc_ptr, 64) };
+    println!("desc ring first 64 bytes: {:02x?}", tdesc);
     // The CS output page carries the firmware's own status words.
     let out_page = unsafe { slice::from_raw_parts(output, ps) };
     let mut status = Vec::new();
