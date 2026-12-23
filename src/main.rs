@@ -1389,8 +1389,17 @@ fn rendertest() -> io::Result<()> {
         0x0091cc000000009c, 0x0091cd000000009e, 0x0061460838000040,
         0x78614a0838000042,
     ];
+    // Same shape, but writing through the real IDVS position stream:
+    // LEA_BUF table 13 index 0 (firmware IDVS output table) and
+    // STORE.i128.istream, which is what the tiler consumes.
+    const POS_STREAM_VS: [u64; 9] = [
+        0x0091d40000000088, 0x005e840440000d14, 0x0091c00000000044,
+        0x0091c10000000045, 0x0091c60000000080, 0x0091c70000000082,
+        0x0091c80000000084, 0x0091c90000000086, 0x78614608b9000040,
+    ];
     let use_ref_vs = std::env::var("NULA_REF_VS").is_ok();
     let use_pos_vs = std::env::var("NULA_IDVS_VS").is_ok();
+    let use_pos_stream = std::env::var("NULA_IDVS_POSSTREAM").is_ok();
     let (vs_ptr, vs_va) = alloc_exec(&dev, ps)?;
     unsafe {
         std::ptr::write_bytes(vs_ptr, 0, ps);
@@ -1399,6 +1408,11 @@ fn rendertest() -> io::Result<()> {
                 (vs_ptr as *mut u64).add(i).write_unaligned(*w);
             }
             cache_clean(vs_ptr, ref_vs.len() * 8);
+        } else if use_pos_stream {
+            for (i, w) in POS_STREAM_VS.iter().enumerate() {
+                (vs_ptr as *mut u64).add(i).write_unaligned(*w);
+            }
+            cache_clean(vs_ptr, POS_STREAM_VS.len() * 8);
         } else if use_pos_vs {
             for (i, w) in POS_VS.iter().enumerate() {
                 (vs_ptr as *mut u64).add(i).write_unaligned(*w);
@@ -1424,6 +1438,7 @@ fn rendertest() -> io::Result<()> {
     let (_vspd_ptr, vspd_va) = write_words(&dev, &vs_spd_words)?;
     println!("VS shader 0x{vs_va:x} {} SPD 0x{vspd_va:x}",
              if use_ref_vs { "reference vector".to_string() }
+             else if use_pos_stream { "position stream vector".to_string() }
              else if use_pos_vs { "position vector".to_string() }
              else { format!("word 0x{vs_word:016x}") });
 
@@ -1504,7 +1519,8 @@ fn rendertest() -> io::Result<()> {
             .pack_with_zero_defaults(
                 "Local Storage",
                 &[
-                    ("WLS Instances", genxml::Value::Name("No Workgroup Mem")),
+                    // Stored as log2(1) = 0, the no-workgroup-memory encoding.
+                    ("WLS Instances", genxml::Value::Num(1)),
                     ("TLS Address Mode", genxml::Value::Name("Packed")),
                 ],
             )
@@ -1572,6 +1588,11 @@ fn rendertest() -> io::Result<()> {
         };
         println!("VT minimal +1s position (LEA_BUF): {:08x?}", pos2);
         println!("VT minimal +1s position (FAU abs): {:08x?}", pos_abs2);
+        unsafe { cache_invalidate(ctx_ptr, 64) };
+        let last_error = unsafe { (ctx_ptr.add(12) as *const u32).read_volatile() };
+        println!("VT minimal ctx last_error: 0x{last_error:x}");
+        let pl_min = unsafe { slice::from_raw_parts(pl_ptr, 8) };
+        println!("VT minimal polygon list head: {:02x?}", pl_min);
         return Ok(());
     }
     unsafe {
