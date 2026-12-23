@@ -377,3 +377,33 @@ word 0 to 1 (that value came from a mid-processing capture), and the
 subqueue `reg_dump_addr` now has its own page instead of aliasing the
 SRT.  Neither fix makes Nula's tiler launch: a full IDVS run still shows
 polygon list and completed top/bottom zero with last_error 0.
+
+## The VT ring cannot be sampled from the CPU
+
+Force-dumping the live VT ring (`0x5fffe19000`, 512 KiB) during a
+working glmark run with `MALIDUMP_FORCE_ADDR`, a full-ring busy loop
+(10000 samples, 0 ms interval) and a nonzero filter captured **zero**
+entries.  A control run at the sync array (`0x5ffff9a000`) captured
+files on every sample, so the mechanism works; the ring is simply never
+nonzero when the CPU looks.  The firmware consumes and clears entries
+between our reads.
+
+## Live subqueue context, fully decoded
+
+The 0x100-byte context at `0x5ffffe6000 + 0x380` of a working PanVK run
+(pid 8731):
+
+```
++0x00 syncobjs 0x5ffff9a000  iter_sb 7  last_error 0
++0x10 reg_dump 0x5ffffe6300
++0x18 desc ring {syncobj 0x5ffff9a0c0, ptr 0x5fffe19000, pos 0}
++0x30 tiler heap 0x5ffff9b000  geom 0x5ffff9c010
++0x40 oq chain, ts chains: all zero
++0x70 td_count 1, flags 0x1000000
++0x80.. all zero (no progress address, no cond-render flag)
+```
+
+Every field matches Nula's context except `iter_sb`, which is a
+rotating runtime value (`cs_next_iter_sb`).  So the missing tiler-launch
+state is not in the subqueue context, the tiler context, or the kbase
+ioctl set - it has to be in the CS instruction sequencing itself.

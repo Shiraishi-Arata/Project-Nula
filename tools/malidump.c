@@ -32,6 +32,8 @@ dump_thread(void *arg)
    unsigned long force_size = force_size_env ? strtoul(force_size_env, NULL, 0)
                                              : MAX_DUMP_SIZE;
 
+   const char *skip_zero_env = getenv("MALIDUMP_FORCE_NONZERO");
+   int skip_zero = skip_zero_env ? atoi(skip_zero_env) : 0;
    const char *repeat_env = getenv("MALIDUMP_REPEAT");
    unsigned repeat = repeat_env ? (unsigned)atoi(repeat_env) : 1;
    const char *interval_env = getenv("MALIDUMP_INTERVAL");
@@ -61,6 +63,16 @@ dump_thread(void *arg)
          unsigned long len = force_size;
          if (from + len > end)
             len = end - from;
+         /* High-frequency sampling of a live ring: most captures are all
+          * zero, so only keep the ones that contain something. */
+         if (skip_zero) {
+            const unsigned char *p = (const unsigned char *)from;
+            unsigned long i;
+            for (i = 0; i < len && p[i] == 0; i++)
+               ;
+            if (i == len)
+               continue;
+         }
          char path[160];
          snprintf(path, sizeof(path), "/tmp/malidump_forced_%lx_%lx_%u.bin",
                   from, len, iter);
