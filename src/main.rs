@@ -1637,6 +1637,13 @@ fn rendertest() -> io::Result<()> {
         for word in &run {
             s.extend_from_slice(&word.to_le_bytes());
         }
+        if std::env::var("NULA_WAIT_AFTER_RUN").is_ok() {
+            // Keep the queue pending after RUN_IDVS deterministically: wait
+            // on a sync value nobody will signal.
+            s.extend_from_slice(&move48(8, sync_va + 0x40));
+            s.extend_from_slice(&move32(10, 0xdead));
+            s.extend_from_slice(&sync_wait64(COND_GEQUAL, 10, 8));
+        }
         s.extend_from_slice(&move48(8, done_va));
         s.extend_from_slice(&move32(10, 1));
         s.extend_from_slice(&sync_add32(0, 10, 8));

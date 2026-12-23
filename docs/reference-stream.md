@@ -611,3 +611,15 @@ VT entry completes (472/472), no canary store lands, and the polygon
 list stays zero.  A debugfs snapshot one second after launch already
 shows the group idle (`CSG NR -1, Run State 4, insert == extract`), so
 the brief active window cannot be captured this way either.
+
+## Held RUN_IDVS comparison: CSG assignment
+
+`NULA_WAIT_AFTER_RUN=1` appends a SYNC_WAIT64 on a value nobody signals, so
+the VT queue deterministically stays pending after RUN_IDVS
+(`done=0 extract=456/520`).  Even then, `active_groups` does not list our
+context and `ctx/<pid>_<id>/groups` shows `CSG NR -1, Run State 4`, while
+a working PanVK VT queue appears with `CSG NR 0, Run State 2,
+T_EP(Alloc/Req) 0/4, BLOCKED_REASON UNBLOCKED` and a live CMD_PTR window
+of CALL entries.  Our group never holds a CSG assignment when observed,
+whether idle or blocked; the CS instructions still execute, so the
+assignment exists only transiently, if at all.
