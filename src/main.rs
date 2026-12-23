@@ -1308,11 +1308,30 @@ fn rendertest() -> io::Result<()> {
     let vs_word = asm
         .encode("NOP", None, &[("flow", asm::Value::Name("end"))])
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e.0))?;
+    // Bring-up test vector: the reference vertex shader decoded from the sway
+    // EXEC dump.  Only used to check that the tiler stage runs a real shader;
+    // never shipped.
+    let ref_vs: [u64; 24] = [
+        0x0066800412007d7c, 0x186a82f87800c4c0, 0x00b2c30000444301, 0x00b2c20000434200,
+        0x206a86f8b800c486, 0x00b2c30000474601, 0x00b2c30000434500, 0x086a84821800c487,
+        0x00b2c10000444941, 0x00b2c00000414840, 0x0091c10000000083, 0x00b2c10000418042,
+        0x0091c20000000084, 0x00b2c20000428143, 0x0091c30000000085, 0x00b2c00000438240,
+        0x005e840440000d7b, 0x0091c60000000041, 0x0091c70000000042, 0x0091c80000000040,
+        0x1091c900000000d0, 0x0091c00000000044, 0x0091c10000000045, 0x78614608b9000040,
+    ];
+    let use_ref_vs = std::env::var("NULA_REF_VS").is_ok();
     let (vs_ptr, vs_va) = alloc_exec(&dev, ps)?;
     unsafe {
         std::ptr::write_bytes(vs_ptr, 0, ps);
-        (vs_ptr as *mut u64).write_unaligned(vs_word);
-        cache_clean(vs_ptr, 8);
+        if use_ref_vs {
+            for (i, w) in ref_vs.iter().enumerate() {
+                (vs_ptr as *mut u64).add(i).write_unaligned(*w);
+            }
+            cache_clean(vs_ptr, ref_vs.len() * 8);
+        } else {
+            (vs_ptr as *mut u64).write_unaligned(vs_word);
+            cache_clean(vs_ptr, 8);
+        }
     }
     let vs_spd_words = g
         .pack_with_zero_defaults(
@@ -1327,7 +1346,8 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     let (_vspd_ptr, vspd_va) = write_words(&dev, &vs_spd_words)?;
-    println!("VS shader 0x{vs_va:x} word 0x{vs_word:016x}, SPD 0x{vspd_va:x}");
+    println!("VS shader 0x{vs_va:x} {} SPD 0x{vspd_va:x}",
+             if use_ref_vs { "reference vector".to_string() } else { format!("word 0x{vs_word:016x}") });
 
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
