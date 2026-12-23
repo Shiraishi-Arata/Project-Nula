@@ -209,3 +209,9 @@ attribute buffers for a tiny draw.
 So buffer descriptors are 32 bytes with `Type` in word 0, `Size` in word 1
 and a 64-bit `Address` in words 2:3, and they live in ordinary SAME_VA BOs
 that we can read.
+
+Correction: the STORE "src0" field is not a plain register number - the ISA
+types it as `SourceEncoding64`, an encoded source operand.  So "src0 = 64"
+does not mean the address register is r64, and the r4:r5 vs r64 question was
+mis-posed.  The address must be decoded from the source encoding, which the
+XML does not describe semantically.
