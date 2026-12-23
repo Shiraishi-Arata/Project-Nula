@@ -221,6 +221,35 @@ mod tests {
     }
 
     #[test]
+    fn encode_reference_position_store() {
+        // Reference VS final store, decoded from the sway dump:
+        //   78614608b9000040
+        // STORE/i128 src0=64 access=1 memory_width=7 message_slot_index=2
+        //   sr_count=4 staging_register_index=6 staging_register_control_32=1
+        //   opcode1=1 instruction_class=6 flow=end
+        let asm = Assembler::new();
+        let word = asm
+            .encode(
+                "STORE",
+                Some("i128"),
+                &[
+                    ("src0", Value::Num(64)),
+                    ("access", Value::Num(1)),
+                    ("memory_width", Value::Num(7)),
+                    ("message_slot_index", Value::Num(2)),
+                    ("sr_count", Value::Num(4)),
+                    ("staging_register_index", Value::Num(6)),
+                    ("staging_register_control_32", Value::Num(1)),
+                    ("flow", Value::Name("end")),
+                    ("fau_page_index", Value::Num(0)),
+                    ("offset", Value::Num(0)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(word, 0x78614608b9000040);
+    }
+
+    #[test]
     fn missing_field_is_an_error() {
         let asm = Assembler::new();
         assert!(asm.encode("IADD_IMM", Some("i32"), &[]).is_err());
