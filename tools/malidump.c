@@ -26,6 +26,12 @@ dump_thread(void *arg)
    if (!maps)
       return NULL;
 
+   const char *force_env = getenv("MALIDUMP_FORCE_ADDR");
+   unsigned long force_addr = force_env ? strtoul(force_env, NULL, 0) : 0;
+   const char *force_size_env = getenv("MALIDUMP_FORCE_SIZE");
+   unsigned long force_size = force_size_env ? strtoul(force_size_env, NULL, 0)
+                                             : MAX_DUMP_SIZE;
+
    char line[512];
    unsigned dumped = 0;
    while (fgets(line, sizeof(line), maps)) {
@@ -34,8 +40,27 @@ dump_thread(void *arg)
 
       unsigned long start, end, offset;
       char perms[8];
-      if (sscanf(line, "%lx-%lx %7s %lx", &start, &end, &perms, &offset) != 4)
+      if (sscanf(line, "%lx-%lx %7s %lx", &start, &end, perms, &offset) != 4)
          continue;
+      /* A forced address is dumped even from a mapping larger than the
+       * normal cap, so the FAU constant block can be captured. */
+      if (force_addr && start <= force_addr && force_addr < end) {
+         unsigned long from = force_addr;
+         unsigned long len = force_size;
+         if (from + len > end)
+            len = end - from;
+         char path[160];
+         snprintf(path, sizeof(path), "/tmp/malidump_forced_%lx_%lx.bin", from,
+                  len);
+         int out = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+         if (out >= 0) {
+            ssize_t n = write(out, (const void *)from, len);
+            close(out);
+            if (n > 0)
+               dumped++;
+         }
+         continue;
+      }
       if (perms[0] != 'r' || end - start > MAX_DUMP_SIZE)
          continue;
 
