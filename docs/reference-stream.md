@@ -407,3 +407,36 @@ Every field matches Nula's context except `iter_sb`, which is a
 rotating runtime value (`cs_next_iter_sb`).  So the missing tiler-launch
 state is not in the subqueue context, the tiler context, or the kbase
 ioctl set - it has to be in the CS instruction sequencing itself.
+
+## Live PanVK CS rings: entries CALL into a GPU-only code BO
+
+The three CS rings can be captured at kick time by hooking
+CS_QUEUE_KICK in the ioctldump preload and copying the ring before it
+returns (the kick argument equals the CS_QUEUE_REGISTER address:
+`0x5ffffd6000`, `0x5ffffc3000`, `0x5ffffb0000`, 64 KiB each in this run).
+Note that `0x5fffe19000` is the *render descriptor ring* (TILER_CONTEXT
+descriptors), not the CS ring - which is why it always reads zero.
+
+A VT entry decodes as:
+
+```
+SET_SB_ENTRY(3,0)
+REQ_RESOURCE tiler=1 idvs=1
+MOVE48 r90 = subqueue ctx
+MOVE48 r92 = heap ctx ; HEAP_SET r92
+MOVE32 r94 = flush id ; FLUSH_CACHE2 ; WAIT 0x1
+MOVE48 r92 = code BO ; MOVE32 r94 = length ; CALL
+MOVE48 r92 = syncobj ; WAIT 0xff ; MOVE48 r94 = 1 ; SYNC_ADD64
+ERROR_BARRIER
+```
+
+The draw code itself - RUN_IDVS/RUN_FULLSCREEN, the heap operations, the
+SR register setup - lives in a separate code BO invoked by CALL
+(`0x5ffea51000`, `0x5ffee68000`, ...).  Those mappings are GPU-only: CPU
+captures return zero bytes, the same region that never yielded data.
+There is no CPU-visible copy of PanVK's RUN code; obtaining one would
+require rebuilding panvk with instrumentation.
+
+Also notable: no HEAP_OPERATION instruction appears in the ring entries
+(op 49 absent) - the kbase heap operations are emitted inside the
+CALLed code, not in the ring wrapper.
