@@ -74,3 +74,33 @@ Observations:
 - The binaries live in the EXEC zone (0x8000000xxxx).
 - The tiler stage therefore has its own vertex SPD (0x3980), separate from
   the fragment SPD_2 (0x3b00) that the DCD also points at.
+
+## Reference vertex shader (decoded with `nula disasm`)
+
+The vertex-stage SPD at 0x3980 points at `0x800000001280`.  Its 20
+instructions end with `STORE/i128 ... flow=end`.  Shape of the program:
+
+```
+LD_ATTR_IMM          load attribute(s) into staging registers
+LD_PKA/i128          load from the preloaded system-value window (r59-r61)
+FMA/f32 x N          position / varying math
+...
+LEA_BUF_IMM          compute a buffer address from encoded buffer table index 13
+MOV r6..r9           move the computed values into staging registers
+STORE/i128           staging_register_index=6, sr_count=4, message_slot_index=2,
+                     flow=end
+```
+
+So the position output path is:
+
+1. a buffer-table entry (index 13) describing the position buffer,
+2. `LEA_BUF_IMM` to materialise its address,
+3. moving four 32-bit position components into staging registers 6..9,
+4. `STORE/i128` with `sr_count=4` and message slot 2.
+
+The shader preloads r59-r61 (the system-value window) and reads position
+inputs through `LD_PKA`, which is why the SPD's preload mask is 0x3800.
+
+A Nula vertex shader therefore needs a position buffer descriptor in the
+buffer table, the `LEA_BUF_IMM`/`STORE` pair, and a real position
+computation - not just a `NOP.end`.
