@@ -1413,6 +1413,11 @@ fn rendertest() -> io::Result<()> {
         cache_clean(done_ptr, 4);
     }
 
+    // Reference entry starts by pointing the tiler descriptor registers at
+    // the descriptor BO (r24 = base, r40 = base + 0x40) before any resource
+    // request.  We have a single descriptor, so both point at it.
+    push(&mut stream, move48(24, tiler_va));
+    push(&mut stream, move48(40, tiler_va));
     for word in &req {
         stream.extend_from_slice(&word.to_le_bytes());
     }
