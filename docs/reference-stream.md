@@ -440,3 +440,44 @@ require rebuilding panvk with instrumentation.
 Also notable: no HEAP_OPERATION instruction appears in the ring entries
 (op 49 absent) - the kbase heap operations are emitted inside the
 CALLed code, not in the ring wrapper.
+
+## PanVK's VT draw code is CPU-readable after all
+
+Correcting the earlier "GPU-only" conclusion: the draw code that the
+ring `CALL`s into is an ordinary readable mapping.  The normal malidump
+pass of a working run contains it at `0x5ffe160000`, `0x5ffe170000`,
+`0x5ffea60000`, ... (64 KiB each).  Scanning those dumps with
+`tools/scan_cs_code.py` finds RUN_IDVS/RUN_FRAGMENT/FINISH_TILING/
+FINISH_FRAGMENT/SET_EXC_HANDLER/HEAP_OPERATION - the real draw streams.
+The `0x5ffee00000` that always captured zero bytes was a different
+mapping.
+
+Decoding the first RUN_IDVS (`tools/extract_entry.py`, window -90..+30)
+gives the complete PanVK IDVS sequence:
+
+```
+MOVE48 r24 = TSD_0      MOVE48 r40 = tiler ctx  MOVE48 r66 = 0
+MOVE32 r68 = 0xfe      MOVE32 r69 = 0x257031f  MOVE32 r71 = 0
+LOAD_MULTIPLE ... WAIT ... STORE_MULTIPLE x3 (tiler descriptor template)
+MOVE32 r66 = 1 ; MOVE32 r67 = 0x1000000 ; STORE_MULTIPLE to ctx+0x70
+wait loop on scoreboard endpoints 3..7 (SET_SB_ENTRY after each WAIT)
+HEAP_OPERATION operation 0 slot 0            (Vertex/Tiler Started)
+MOVE48 r50 = blend desc ; r8:r9 = FAU_0 ; r12:r13 = FAU_2
+MOVE48 r0 = SRT_0 ; r16 = SPD_0 ; r18 = SPD_1 ; r4 = SRT_2 ; r20 = SPD_2
+MOVE32 r56 = 0x470008  r48 = 4  r57 = 0x850003  r58 = 0xffffff  r38 = 0xff000
+MOVE48 r52 = ZSD
+MOVE32 r42/r43 = scissor ; r44/r45 = depth clamp
+MOVE32 r32 = 0 (global attribute offset) ; r33..r37 = index/instance counts
+RUN_IDVS
+FINISH_TILING
+wait loop + SYNC_ADD64 per endpoint (the internal sync increments)
+```
+
+This is essentially the sequence Nula emits, which explains why replaying
+it verbatim changed nothing - the difference is not in these instructions.
+
+Position SPD at `0x5ffffe9c40`: `80000138 00003800 00001700 00008000`
+(Type Shader, Stage Vertex, warp limit 1, 32 regs/thread, preload
+0x3800, binary `0x800000001700`).  TSD_0 at `0x5ffe1703c0` is
+`00000000 0000001f ...` (TLS size 0, base 0, WLS instances 0x1f, address
+mode Flat) - like Nula's, essentially empty.
