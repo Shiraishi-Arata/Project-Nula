@@ -111,3 +111,21 @@ from Nula's stream and are worth testing next:
 
 The buffer also begins with non-instruction header words (an embedded
 job descriptor), so the init stream is more than a raw instruction list.
+
+## RUN_FULLSCREEN belongs to the vertex/tiler queue
+
+`cmd_run_fullscreen()` in PanVK gets its CS builder with
+`panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER)` and calls
+`panvk_instr_begin_work()` for *both* the vertex/tiler and the fragment
+subqueues. The fullscreen draw is a VT-queue operation: the VT queue
+generates the fullscreen polygon list, and the fragment queue then runs the
+fragment job that consumes it.
+
+Nula currently writes `RUN_FULLSCREEN` into the fragment ring (CSI 1) and
+then waits for the fragment job to complete. With no VT work there is no
+polygon list, so the tiler has nothing to feed the fragment queue and
+`FINISH_FRAGMENT` never completes (`extract` stops at the final `SYNC_ADD`).
+
+Next: split the submission - `RUN_FULLSCREEN` (with the IDVS tiler flags,
+DCD and FBD pointers) on the VT queue, then the fragment job on the fragment
+queue, with the heap-operation bracketing and cross-queue sync between them.

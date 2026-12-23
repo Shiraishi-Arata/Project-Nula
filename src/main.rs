@@ -1145,6 +1145,22 @@ fn rendertest() -> io::Result<()> {
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // The tiler heap state machine expects the work to be bracketed with
+    // HEAP_OPERATION commands; without them the fragment completion is never
+    // accounted for.
+    let heap_vt_start = g
+        .pack(
+            "CS HEAP_OPERATION",
+            &[
+                ("Wait Mask", genxml::Value::Num(0)),
+                ("Operation", genxml::Value::Name("Vertex/Tiler Started")),
+                ("Signal slot", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &heap_vt_start {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
     // The reference wrapper always drains the heap operation with a cache
     // flush and a wait on the LS scoreboard.
     push(&mut stream, move32(94, 1));
@@ -1184,12 +1200,32 @@ fn rendertest() -> io::Result<()> {
         .map_err(err)?;
     let fbd_ptr_val = (fbd_desc[0] as u64) | ((fbd_desc[1] as u64) << 32);
     println!("FBD pointer descriptor: 0x{fbd_ptr_val:x} (FBD va 0x{fbd_va:x})");
+    // Reference fragment SR payload (scalar configuration registers).  The
+    // pointer-valued ones (r50, r52, ...) cannot be copied; these are the
+    // scalar/config values the reference driver programs before RUN.
+    for (reg, val) in [
+        (33u8, 0x540cu32),
+        (34, 0x1),
+        (38, 0xff000),
+        (44, 0x0),
+        (45, 0x3f800000),
+        (48, 0x4),
+        (56, 0x470008),
+        (57, 0x850003),
+        (58, 0xffffff),
+    ] {
+        push(&mut stream, move32(reg, val));
+    }
     push(&mut stream, move48(40, fbd_ptr_val & 0xffffffffffff));
     push(&mut stream, move32(41, (fbd_ptr_val >> 48) as u32));
     push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
     push(&mut stream, move32(43, (w - 1) | ((h - 1) << 16))); // bbox max
     push(&mut stream, move48(8, dcd_va));
     push(&mut stream, move32(9, 0));
+    // r60 is the tile buffer descriptor consumed by the BLEND in the
+    // shader.  The reference writes it after RUN, but that only takes effect
+    // for the *next* job - the first job needs it before RUN.
+    push(&mut stream, move32(60, 1));
     for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
     }
@@ -1210,6 +1246,19 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     for word in &finish {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let heap_frag_done = g
+        .pack(
+            "CS HEAP_OPERATION",
+            &[
+                ("Wait Mask", genxml::Value::Num(0)),
+                ("Operation", genxml::Value::Name("Fragment Completed")),
+                ("Signal slot", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &heap_frag_done {
         stream.extend_from_slice(&word.to_le_bytes());
     }
     push(&mut stream, move48(8, done_va));
