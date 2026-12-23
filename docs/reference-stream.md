@@ -172,3 +172,31 @@ to 0 before the run (`cs_move64_to(b, cs_scratch_reg64(b, 0), 0)` in
 processes, so the odd value is firmware state, not a layout error in our
 genxml.  Heap, geometry buffer and private state decode to sane values and
 match what Nula stores.
+
+## The post-RUN tiler loop (decoded with `nula unpack`)
+
+Around the fullscreen run the reference does:
+
+```
+ADD_IMM32  Source=r56  Destination=r68   ; r68 = r68 + r56  (save tiler flags)
+MOVE32     r56 = 0x1000000
+RUN_FULLSCREEN
+ADD_IMM32  Source=r68  Destination=r56   ; r56 = r56 + r68
+FINISH_TILING
+LOAD_MULTIPLE base=r66 mask=0x7 address=r90   ; r66..r72 = ctx[0..6]
+MOVE48     r70 = 0x1
+WAIT       mask 0x1
+ADD_IMM32  Source=r68  Destination=r69  imm=-3
+BRANCH     condition=3 value=r69 offset=2
+SYNC_ADD64 ...                          ; publish per-slot completion
+BRANCH ...
+```
+
+`LOAD_MULTIPLE` reads seven 64-bit words from the subqueue context - the
+sync objects, the register dump address, the descriptor-ring sync object and
+pointer. The loop then polls those words and publishes sync values per slot.
+
+This is why the loop cannot be copied blindly: it interprets the subqueue
+context with PanVK's private layout (sync object array, descriptor ring
+bookkeeping), which Nula does not model yet.  Reproducing the loop therefore
+requires implementing that context layout first.
