@@ -1568,6 +1568,12 @@ fn rendertest() -> io::Result<()> {
             ],
         )
         .map_err(err)?;
+    if std::env::var("NULA_REF_LOOP").is_ok() {
+        // Reference register state entering the loop.
+        push(&mut stream, move32(68, 0x400fe));
+        push(&mut stream, move32(69, 0x170017));
+        push(&mut stream, instr(0x1044380000000000)); // r68 = r68 + r56
+    }
     push(&mut stream, move32(56, tiler_flags[0]));
     // IDVS SR r8:r9 is FAU_0, not the DCD (the DCD goes through r66).  Point it
     // at our FAU page so IDVS has a valid descriptor pointer.
@@ -1582,11 +1588,24 @@ fn rendertest() -> io::Result<()> {
     for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    push(&mut stream, move48(14, first_chunk));
-    push(&mut stream, move48(16, first_chunk + 1024 * 1024));
     let finish_tiling = g.pack("CS FINISH_TILING", &[]).map_err(err)?;
-    for word in &finish_tiling {
-        stream.extend_from_slice(&word.to_le_bytes());
+    if std::env::var("NULA_REF_LOOP").is_ok() {
+        // Verbatim replay of the reference post-RUN loop (words 67..127 of the
+        // captured ring) on top of our subqueue-context layout.
+        const REF_LOOP: [u64; 61] = [0x14425a0000070000, 0x0146000000000001, 0x0300000000010000, 0x10454400fffffffd, 0x1600450030000002, 0x3301424600080001, 0x160000006000000f, 0x10454400fffffffc, 0x1600450030000002, 0x3301424600100001, 0x160000006000000b, 0x10454400fffffffb, 0x1600450030000002, 0x3301424600200001, 0x1600000060000007, 0x10454400fffffffa, 0x1600450030000002, 0x3301424600400001, 0x1600000060000003, 0x10454400fffffff9, 0x1600450030000001, 0x3301424600800001, 0x14425a0000030050, 0x0300000000010000, 0x1600420030000001, 0x160043002000000a, 0x1444420000030008, 0x0300000000010000, 0x1600440030000001, 0x1600450020000001, 0x2800440000f80000, 0x1446420000030000, 0x0300000000010000, 0x1142460000000000, 0x160042003000fff7, 0x160043003000fff6, 0x0142000000000000, 0x15425a0000030050, 0x0300000000010000, 0x0242000000000000, 0x2400420000000011, 0x0300000000010000, 0x0300000000030000, 0x14425a0000030000, 0x0300000000010000, 0x1142420000000000, 0x0144000000000001, 0x3300424400000001, 0x1154540000000002, 0x1156560000000002, 0x0300000000ff0000, 0x14425a0000030000, 0x0300000000010000, 0x1444420000010008, 0x0300000000010000, 0x1600440020000002, 0x15445a000001000c, 0x0300000000010000, 0x0242000000000000, 0x2400420000000011, 0x0300000000010000];
+        push(&mut stream, instr(0x1038440000000000)); // r56 = r56 + r68
+        for word in &finish_tiling {
+            stream.extend_from_slice(&word.to_le_bytes());
+        }
+        for w in REF_LOOP {
+            stream.extend_from_slice(&w.to_le_bytes());
+        }
+    } else {
+        push(&mut stream, move48(14, first_chunk));
+        push(&mut stream, move48(16, first_chunk + 1024 * 1024));
+        for word in &finish_tiling {
+            stream.extend_from_slice(&word.to_le_bytes());
+        }
     }
 
     unsafe {
