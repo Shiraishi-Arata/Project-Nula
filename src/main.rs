@@ -1085,27 +1085,43 @@ fn rendertest() -> io::Result<()> {
     let (_spd_ptr, spd_va) = write_words(&dev, &spd_words)?;
     println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
 
-    // Draw descriptor: zeros except the Shader Environment at word 16.
-    let mut dcd = vec![0u32; 32];
-    let se = g
-        .pack(
-            "Shader Environment",
+    // Placeholder descriptor page for the fields we cannot fill yet.
+    let (idvs_desc_ptr, idvs_desc_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(idvs_desc_ptr, 0, ps) };
+
+    // Draw descriptor: mirror the reference DCD's non-pointer fields, with
+    // our own descriptor addresses.
+    let blend_words = frag::build_blend(&g).map_err(err)?;
+    let (_blend_ptr, blend_va) = write_words(&dev, &blend_words)?;
+    let dcd_words = g
+        .pack_with_zero_defaults(
+            "Draw",
             &[
-                ("Attribute offset", genxml::Value::Num(0)),
-                ("FAU count", genxml::Value::Num(16)),
-                ("Resources", genxml::Value::Num(0)),
-                // The Shader Environment's Shader field is the Shader
-                // Program Descriptor, not the shader binary (the reference
-                // DCD holds the same pointer as IDVS SPD_2).
-                ("Shader", genxml::Value::Num(spd_va)),
-                ("Thread storage", genxml::Value::Num(0)),
-                ("FAU", genxml::Value::Num(fau_va)),
+                ("Flags 0.Allow Forward Pixel To Be Killed", genxml::Value::Num(1)),
+                ("Flags 0.Pixel Kill Operation", genxml::Value::Num(2)),
+                ("Flags 0.ZS Update Operation", genxml::Value::Num(2)),
+                ("Flags 0.Front Face CCW", genxml::Value::Num(1)),
+                ("Flags 0.Shader Modifies Coverage", genxml::Value::Num(1)),
+                ("Flags 0.Scissor To Bounding Box", genxml::Value::Num(1)),
+                ("Flags 1.Sample Mask", genxml::Value::Num(0xffff)),
+                ("Flags 1.Render Target Mask", genxml::Value::Num(1)),
+                ("Flags 2.Write Mask", genxml::Value::Num(1)),
+                ("Maximum Z", genxml::Value::Num(0x3f800000)),
+                ("Blend count", genxml::Value::Num(1)),
+                ("Blend", genxml::Value::Num(blend_va)),
+                ("Shader.FAU count", genxml::Value::Num(7)),
+                ("Shader.Resources", genxml::Value::Num(idvs_desc_va)),
+                // Shader Environment.Shader is the Shader Program Descriptor,
+                // not the shader binary (the reference DCD holds the same
+                // pointer as IDVS SPD_2).
+                ("Shader.Shader", genxml::Value::Num(spd_va)),
+                ("Shader.Thread storage", genxml::Value::Num(idvs_desc_va)),
+                ("Shader.FAU", genxml::Value::Num(fau_va)),
             ],
         )
         .map_err(err)?;
-    dcd[16..16 + se.len()].copy_from_slice(&se);
-    let (dcd_ptr, dcd_va) = write_words(&dev, &dcd)?;
-    println!("DCD: va 0x{dcd_va:x}");
+    let (dcd_ptr, dcd_va) = write_words(&dev, &dcd_words)?;
+    println!("DCD: va 0x{dcd_va:x} ({} words)", dcd_words.len());
 
     // Command stream.
     let ring_size = 64 * 1024;
@@ -1282,8 +1298,6 @@ fn rendertest() -> io::Result<()> {
     // Init stream: the IDVS descriptor table registers are context state, set
     // once before any work (the reference driver does this at init, not in a
     // per-frame ring entry).  Submit it, drain it, then reuse the ring.
-    let (idvs_desc_ptr, idvs_desc_va) = dev.alloc_map(ps)?;
-    unsafe { std::ptr::write_bytes(idvs_desc_ptr, 0, ps) };
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
@@ -1828,6 +1842,30 @@ fn glbiface() -> io::Result<()> {
     Ok(())
 }
 
+/// Decode a packed descriptor from hex words: `nula unpack <struct> <w0,w1,...>`.
+fn unpack_cmd(args: &[String]) -> io::Result<()> {
+    let g = genxml::GenXml::load();
+    if args.len() < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: nula unpack <struct> <hex words comma separated>",
+        ));
+    }
+    let words: Vec<u32> = args[1]
+        .split(',')
+        .map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).unwrap_or(0))
+        .collect();
+    let fields = g
+        .unpack(&args[0], &words)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    for (name, val) in fields {
+        if val != 0 {
+            println!("{name} = 0x{val:x} ({val})");
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -1842,6 +1880,10 @@ fn main() {
         "regtest" => regtest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
+        "unpack" => {
+            let args: Vec<String> = env::args().skip(2).collect();
+            unpack_cmd(&args)
+        }
         "glbiface" => glbiface(),
         other => {
             eprintln!("unknown command {other:?} (use probe or queue)");
