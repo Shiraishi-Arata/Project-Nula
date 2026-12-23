@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <errno.h>
 
 #define KBASE_IOCTL_TYPE 0x80
 
@@ -75,12 +77,51 @@ kbase_probe(uint32_t *product_id)
 struct nula_instance {
    uint32_t magic;
 };
+struct nula_queue {
+   uint32_t magic;
+   uint32_t family;
+   uint32_t index;
+};
 struct nula_device {
    uint32_t magic;
+   int mali_fd;
+   struct nula_queue queue;
+};
+struct nula_alloc {
+   uint32_t magic;
+   uint64_t gpu_va;
+   void *host;
+   size_t size;
+};
+
+struct kbase_mem_alloc {
+   uint64_t va_pages;
+   uint64_t commit_pages;
+   uint64_t extension;
+   uint64_t flags;
 };
 
 #define INSTANCE_MAGIC 0x4e554c41u
 #define DEVICE_MAGIC 0x4e554c44u
+#define QUEUE_MAGIC 0x4e554c51u
+#define ALLOC_MAGIC 0x4e554c4du
+
+/* The loader owns the memory behind dispatchable handles (it writes its
+ * dispatch pointers there), so the ICD cannot keep state in the handle it
+ * returns.  Handles are opaque constants and the state is static; the
+ * scaffold supports one device and one queue. */
+static struct nula_device g_dev = {
+   .magic = DEVICE_MAGIC,
+   .mali_fd = -1,
+   .queue = {QUEUE_MAGIC, 0, 0},
+};
+/* Writable opaque storage for the handles: the loader installs its own
+ * dispatch pointers there, so it must be valid memory that the ICD never
+ * reads. */
+static uint64_t g_device_handle[8];
+static uint64_t g_queue_handle[8];
+#define DEVICE_HANDLE ((VkDevice)(uintptr_t)g_device_handle)
+#define QUEUE_HANDLE ((VkQueue)(uintptr_t)g_queue_handle)
 
 static VKAPI_ATTR VkResult VKAPI_CALL
 nula_CreateInstance(const VkInstanceCreateInfo *info,
@@ -272,11 +313,35 @@ nula_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info,
    (void)pd;
    (void)info;
    (void)alloc;
-   struct nula_device *dev = calloc(1, sizeof(*dev));
-   if (!dev)
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   struct nula_device *dev = &g_dev;
    dev->magic = DEVICE_MAGIC;
-   *out = (VkDevice)dev;
+   /* Absent on the host build; memory allocation then reports OOM. */
+   dev->mali_fd = open("/dev/mali0", O_RDWR);
+   if (dev->mali_fd >= 0) {
+      /* The file context must negotiate the uAPI before anything else. */
+      struct kbase_version_check ver = {0, 0};
+      ioctl(dev->mali_fd,
+            _IOWR(KBASE_IOCTL_TYPE, 52, struct kbase_version_check), &ver);
+      uint32_t set_flags = 0;
+      ioctl(dev->mali_fd, _IOW(KBASE_IOCTL_TYPE, 1, uint32_t), &set_flags);
+      /* Zone setup must precede any allocation on this file context. */
+      uint64_t exec_pages = (4ull << 30) / 4096;
+      ioctl(dev->mali_fd, _IOW(KBASE_IOCTL_TYPE, 38, uint64_t), &exec_pages);
+      struct {
+         uint64_t va_pages;
+         uint8_t max_allocations, trim_level, group_id, padding[5];
+         uint64_t phys_pages;
+      } jit = {
+         .va_pages = (128ull << 30) / 4096,
+         .max_allocations = 255,
+         .phys_pages = (128ull << 30) / 4096,
+      };
+      ioctl(dev->mali_fd, _IOW(KBASE_IOCTL_TYPE, 14, __typeof__(jit)), &jit);
+   }
+   dev->queue.magic = QUEUE_MAGIC;
+   dev->queue.family = 0;
+   dev->queue.index = 0;
+   *out = DEVICE_HANDLE;
    return VK_SUCCESS;
 }
 
@@ -284,7 +349,10 @@ static VKAPI_ATTR void VKAPI_CALL
 nula_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
 {
    (void)alloc;
-   free((void *)device);
+   (void)device;
+   if (g_dev.mali_fd >= 0)
+      close(g_dev.mali_fd);
+   g_dev.mali_fd = -1;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -292,9 +360,92 @@ nula_GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index,
                     VkQueue *queue)
 {
    (void)device;
-   (void)family;
-   (void)index;
-   *queue = (VkQueue)(uintptr_t)0x4e554c51; /* "NULQ" */
+   if (family == g_dev.queue.family && index == g_dev.queue.index)
+      *queue = QUEUE_HANDLE;
+   else
+      *queue = NULL;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+                    const VkAllocationCallbacks *alloc, VkDeviceMemory *out)
+{
+   (void)alloc;
+   (void)device;
+   struct nula_device *dev = &g_dev;
+   if (dev->mali_fd < 0)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   size_t size = (info->allocationSize + 4095) & ~(size_t)4095;
+   if (!size)
+      size = 4096;
+   struct kbase_mem_alloc req = {
+      .va_pages = size / 4096,
+      .commit_pages = size / 4096,
+      .extension = 0,
+      .flags = 0xf, /* CPU+GPU read/write */
+   };
+   if (ioctl(dev->mali_fd, _IOWR(KBASE_IOCTL_TYPE, 5, struct kbase_mem_alloc),
+             &req)) {
+      fprintf(stderr, "nula-icd: MEM_ALLOC failed (fd %d): %s\n",
+              dev->mali_fd, strerror(errno));
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   }
+   uint64_t gpu_va = req.commit_pages; /* output overlays this field */
+   void *host = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     dev->mali_fd, (off_t)gpu_va);
+   if (host == MAP_FAILED) {
+      fprintf(stderr, "nula-icd: mmap 0x%llx failed: %s\n",
+              (unsigned long long)gpu_va, strerror(errno));
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   }
+   struct nula_alloc *a = calloc(1, sizeof(*a));
+   if (!a) {
+      munmap(host, size);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   a->magic = ALLOC_MAGIC;
+   a->gpu_va = gpu_va;
+   a->host = host;
+   a->size = size;
+   *out = (VkDeviceMemory)a;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_FreeMemory(VkDevice device, VkDeviceMemory memory,
+                const VkAllocationCallbacks *alloc)
+{
+   (void)alloc;
+   (void)device;
+   struct nula_device *dev = &g_dev;
+   struct nula_alloc *a = (struct nula_alloc *)memory;
+   if (a->host)
+      munmap(a->host, a->size);
+   if (dev->mali_fd >= 0) {
+      uint64_t gpu_addr = a->gpu_va;
+      ioctl(dev->mali_fd, _IOW(KBASE_IOCTL_TYPE, 7, uint64_t), &gpu_addr);
+   }
+   free(a);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_MapMemory(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
+               VkDeviceSize size, VkMemoryMapFlags flags, void **data)
+{
+   (void)device;
+   (void)offset;
+   (void)size;
+   (void)flags;
+   struct nula_alloc *a = (struct nula_alloc *)memory;
+   *data = a->host;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_UnmapMemory(VkDevice device, VkDeviceMemory memory)
+{
+   (void)device;
+   (void)memory;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
@@ -327,6 +478,10 @@ nula_GetInstanceProcAddr(VkInstance instance, const char *name)
    F(DestroyDevice);
    F(GetDeviceQueue);
    F(GetDeviceProcAddr);
+   F(AllocateMemory);
+   F(FreeMemory);
+   F(MapMemory);
+   F(UnmapMemory);
 #undef F
    return NULL;
 }
@@ -339,6 +494,14 @@ nula_GetDeviceProcAddr(VkDevice device, const char *name)
       return (PFN_vkVoidFunction)nula_DestroyDevice;
    if (!strcmp(name, "vkGetDeviceQueue"))
       return (PFN_vkVoidFunction)nula_GetDeviceQueue;
+   if (!strcmp(name, "vkAllocateMemory"))
+      return (PFN_vkVoidFunction)nula_AllocateMemory;
+   if (!strcmp(name, "vkFreeMemory"))
+      return (PFN_vkVoidFunction)nula_FreeMemory;
+   if (!strcmp(name, "vkMapMemory"))
+      return (PFN_vkVoidFunction)nula_MapMemory;
+   if (!strcmp(name, "vkUnmapMemory"))
+      return (PFN_vkVoidFunction)nula_UnmapMemory;
    return NULL;
 }
 

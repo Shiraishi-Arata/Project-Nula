@@ -47,3 +47,36 @@ $ VK_DRIVER_FILES=/tmp/nula_icd.json vulkaninfo --summary
 The loader requires `vkGetPhysicalDeviceImageFormatProperties`,
 `vkGetPhysicalDeviceSparseImageFormatProperties` and
 `vkGetDeviceProcAddr` to be present before it accepts an ICD.
+
+## Device, queue and memory
+
+`vkCreateDevice` opens `/dev/mali0`, performs the kbase handshake
+(version check, `SET_FLAGS`) and initialises the executable/JIT zones.
+`vkAllocateMemory` issues `MEM_ALLOC` and maps the returned GPU VA
+(`mmap`, SAME_VA), so host-visible memory is real kbase memory;
+`vkFreeMemory` unmaps and issues `MEM_FREE`.
+
+Two lessons from bring-up:
+
+- The loader owns the memory behind dispatchable handles: it installs
+  its own dispatch pointers over whatever the ICD returns.  The ICD must
+  return writable opaque storage and keep its own state in statics
+  (one device, one queue) instead of dereferencing the handle.
+- A fresh `/dev/mali0` file context rejects zone initialisation with
+  EPERM until the version-check and `SET_FLAGS` ioctls have run.
+
+Verified on the device through the loader (`tools/icd_device_test.c`):
+
+```
+create-instance 0
+devices 1
+device Mali-G610 (Nula) api 1.0
+create-device 0
+queue ok
+allocate-memory 0
+map-memory 0 ptr 0x5ffffff000
+mapped-bytes 5a 5a
+freed
+```
+
+`vulkaninfo --summary` still reports `Mali-G610 (Nula)`.
