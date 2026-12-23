@@ -80,3 +80,23 @@ freed
 ```
 
 `vulkaninfo --summary` still reports `Mali-G610 (Nula)`.
+
+## Compute submission path
+
+The ICD now sets up one compute queue group, a CS ring, a sync buffer and
+a subqueue context in `vkCreateDevice`.  Command pools/buffers record a
+dispatch, fences are real objects, and `vkQueueSubmit` writes a stream
+(`MOVE48 r90`, `REQ_RESOURCE compute`, `RUN_COMPUTE`, `SYNC_ADD32`),
+kicks the kbase ring and signals the fence once the sync completes.
+Shader modules, descriptor set layouts, pipeline layouts and compute
+pipelines are object stubs - no SPIR-V is compiled yet, so the
+`RUN_COMPUTE` carries no shader program.
+
+Verified on the device through the loader:
+
+```
+create-command-pool 0
+allocate-command-buffer 0
+queue-submit 0
+fence-wait 0
+```

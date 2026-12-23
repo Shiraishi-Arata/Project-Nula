@@ -109,6 +109,57 @@ main(void)
       printf("freed\n");
    }
 
+   /* Minimal compute submission: record a dispatch, submit, wait on a
+    * fence.  No shader runs yet - this proves the queue path. */
+   PFN_vkCreateCommandPool ccp =
+      (PFN_vkCreateCommandPool)gdpa(dev, "vkCreateCommandPool");
+   VkCommandPoolCreateInfo pci = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+      .queueFamilyIndex = 0,
+   };
+   VkCommandPool pool;
+   printf("create-command-pool %d\n", ccp(dev, &pci, NULL, &pool));
+
+   PFN_vkAllocateCommandBuffers acb =
+      (PFN_vkAllocateCommandBuffers)gdpa(dev, "vkAllocateCommandBuffers");
+   VkCommandBufferAllocateInfo cbai = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = pool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+   };
+   VkCommandBuffer cmd;
+   printf("allocate-command-buffer %d\n", acb(dev, &cbai, &cmd));
+
+   PFN_vkBeginCommandBuffer bcb =
+      (PFN_vkBeginCommandBuffer)gdpa(dev, "vkBeginCommandBuffer");
+   VkCommandBufferBeginInfo bi = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+   };
+   bcb(cmd, &bi);
+   PFN_vkCmdDispatch dispatch_fn = (PFN_vkCmdDispatch)gdpa(dev, "vkCmdDispatch");
+   dispatch_fn(cmd, 1, 1, 1);
+   PFN_vkEndCommandBuffer ecb =
+      (PFN_vkEndCommandBuffer)gdpa(dev, "vkEndCommandBuffer");
+   ecb(cmd);
+
+   PFN_vkCreateFence cf = (PFN_vkCreateFence)gdpa(dev, "vkCreateFence");
+   VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+   VkFence fence;
+   cf(dev, &fci, NULL, &fence);
+
+   PFN_vkQueueSubmit qs = (PFN_vkQueueSubmit)gdpa(dev, "vkQueueSubmit");
+   VkSubmitInfo si = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+   };
+   printf("queue-submit %d\n", qs(q, 1, &si, fence));
+
+   PFN_vkWaitForFences wff =
+      (PFN_vkWaitForFences)gdpa(dev, "vkWaitForFences");
+   printf("fence-wait %d\n", wff(dev, 1, &fence, VK_TRUE, 2000000000ull));
+
    PFN_vkDestroyDevice dd = (PFN_vkDestroyDevice)gdpa(dev, "vkDestroyDevice");
    dd(dev, NULL);
    PFN_vkDestroyInstance di =

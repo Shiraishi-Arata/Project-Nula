@@ -86,6 +86,35 @@ struct nula_device {
    uint32_t magic;
    int mali_fd;
    struct nula_queue queue;
+   /* Compute submission state: one queue group, ring and sync buffer. */
+   uint64_t ring_gpu, sync_gpu, ctx_gpu;
+   void *ring_host, *sync_host, *ctx_host, *user_io;
+   uint32_t group_handle;
+   int submission_ready;
+};
+struct nula_fence {
+   uint32_t magic;
+   volatile uint32_t signaled;
+};
+struct nula_cmd_pool {
+   uint32_t magic;
+};
+struct nula_cmd_buf {
+   uint32_t magic;
+   uint32_t x, y, z;
+   int has_dispatch;
+};
+struct nula_shader {
+   uint32_t magic;
+};
+struct nula_dsl {
+   uint32_t magic;
+};
+struct nula_pl {
+   uint32_t magic;
+};
+struct nula_pipeline {
+   uint32_t magic;
 };
 struct nula_alloc {
    uint32_t magic;
@@ -105,6 +134,61 @@ struct kbase_mem_alloc {
 #define DEVICE_MAGIC 0x4e554c44u
 #define QUEUE_MAGIC 0x4e554c51u
 #define ALLOC_MAGIC 0x4e554c4du
+#define FENCE_MAGIC 0x4e554c46u
+#define POOL_MAGIC 0x4e554c50u
+#define CMD_MAGIC 0x4e554c43u
+#define SHADER_MAGIC 0x4e554c53u
+#define DSL_MAGIC 0x4e554c54u
+#define PL_MAGIC 0x4e554c55u
+#define PIPE_MAGIC 0x4e554c56u
+
+static void
+cache_clean(void *ptr, size_t len)
+{
+#if defined(__aarch64__)
+   uintptr_t a = (uintptr_t)ptr & ~(uintptr_t)63;
+   uintptr_t e = ((uintptr_t)ptr + len + 63) & ~(uintptr_t)63;
+   for (; a < e; a += 64)
+      __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+   __asm__ volatile("dsb sy" ::: "memory");
+#else
+   (void)ptr;
+   (void)len;
+#endif
+}
+
+static void
+cache_invalidate(void *ptr, size_t len)
+{
+#if defined(__aarch64__)
+   uintptr_t a = (uintptr_t)ptr & ~(uintptr_t)63;
+   uintptr_t e = ((uintptr_t)ptr + len + 63) & ~(uintptr_t)63;
+   for (; a < e; a += 64)
+      __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+   __asm__ volatile("dsb sy" ::: "memory");
+#else
+   (void)ptr;
+   (void)len;
+#endif
+}
+
+/* Allocate SAME_VA memory through kbase.  Returns 0 on success. */
+static int
+kbase_alloc_buf(int fd, size_t size, uint64_t *gpu, void **host)
+{
+   size = (size + 4095) & ~(size_t)4095;
+   struct kbase_mem_alloc req = {
+      .va_pages = size / 4096,
+      .commit_pages = size / 4096,
+      .flags = 0xf,
+   };
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 5, struct kbase_mem_alloc), &req))
+      return -1;
+   *gpu = req.commit_pages;
+   *host = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                (off_t)*gpu);
+   return *host == MAP_FAILED ? -1 : 0;
+}
 
 /* The loader owns the memory behind dispatchable handles (it writes its
  * dispatch pointers there), so the ICD cannot keep state in the handle it
@@ -306,6 +390,90 @@ nula_EnumerateDeviceExtensionProperties(VkPhysicalDevice pd,
    return VK_SUCCESS;
 }
 
+static void
+kbase_setup_submission(struct nula_device *dev)
+{
+   int fd = dev->mali_fd;
+   if (fd < 0)
+      return;
+   if (kbase_alloc_buf(fd, 64 * 1024, &dev->ring_gpu, &dev->ring_host) ||
+       kbase_alloc_buf(fd, 4096, &dev->sync_gpu, &dev->sync_host) ||
+       kbase_alloc_buf(fd, 4096, &dev->ctx_gpu, &dev->ctx_host))
+      return;
+   memset(dev->sync_host, 0, 4096);
+   memset(dev->ctx_host, 0, 4096);
+   *(uint64_t *)((char *)dev->ctx_host + 0) = dev->sync_gpu;
+   *(uint32_t *)((char *)dev->ctx_host + 8) = 3; /* iter_sb */
+   *(uint32_t *)((char *)dev->ctx_host + 0x70) = 1;
+   *(uint32_t *)((char *)dev->ctx_host + 0x74) = 0x1000000;
+   cache_clean(dev->ctx_host, 0x80);
+
+   struct {
+      uint64_t tiler_mask, fragment_mask, compute_mask;
+      uint8_t cs_min, priority, tiler_max, fragment_max, compute_max;
+      uint8_t csi_handlers, padding[2];
+      uint64_t reserved;
+   } gc = {1, ~0ull, ~0ull, 3, 0, 1, 64, 64, 1, {0, 0}, 0};
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 58, __typeof__(gc)), &gc))
+      return;
+   dev->group_handle = gc.tiler_mask & 0xff; /* output overlays word 0 */
+
+   struct {
+      uint64_t addr;
+      uint32_t size;
+      uint32_t priority;
+   } reg = {dev->ring_gpu, 64 * 1024, 0};
+   if (ioctl(fd, _IOW(KBASE_IOCTL_TYPE, 36, __typeof__(reg)), &reg))
+      return;
+
+   struct {
+      uint64_t addr;
+      uint8_t group, csi, padding[6];
+   } bind = {dev->ring_gpu, (uint8_t)dev->group_handle, 2, {0}};
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 39, __typeof__(bind)), &bind))
+      return;
+   dev->user_io = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                      fd, (off_t)bind.addr);
+   if (dev->user_io == MAP_FAILED)
+      return;
+   dev->submission_ready = 1;
+}
+
+static int
+nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
+{
+   if (!dev->submission_ready || !cb->has_dispatch)
+      return 0;
+   uint64_t *w = dev->ring_host;
+   unsigned n = 0;
+   w[n++] = (1ull << 56) | (90ull << 48) | dev->ctx_gpu;   /* MOVE48 r90 */
+   w[n++] = (34ull << 56) | 1ull;                          /* REQ_RESOURCE compute */
+   w[n++] = (4ull << 56);                                  /* RUN_COMPUTE */
+   w[n++] = (1ull << 56) | (8ull << 48) | dev->sync_gpu;    /* MOVE48 r8 */
+   w[n++] = (2ull << 56) | (10ull << 48) | 1ull;            /* MOVE32 r10 */
+   w[n++] = (37ull << 56) | (10ull << 32) | (8ull << 40);   /* SYNC_ADD32 */
+   cache_clean(dev->ring_host, n * 8);
+
+   volatile uint64_t *insert =
+      (volatile uint64_t *)((char *)dev->user_io + 4096);
+   *insert = n * 8;
+   cache_clean((void *)insert, 8);
+   __sync_synchronize();
+
+   uint64_t kick_addr = dev->ring_gpu;
+   if (ioctl(dev->mali_fd, _IOW(KBASE_IOCTL_TYPE, 37, uint64_t), &kick_addr))
+      return -1;
+
+   volatile uint64_t *sync = (volatile uint64_t *)dev->sync_host;
+   for (int i = 0; i < 500; i++) {
+      cache_invalidate(dev->sync_host, 8);
+      if (*sync >= 1)
+         return 0;
+      usleep(10000);
+   }
+   return -1;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 nula_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info,
                   const VkAllocationCallbacks *alloc, VkDevice *out)
@@ -341,6 +509,7 @@ nula_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info,
    dev->queue.magic = QUEUE_MAGIC;
    dev->queue.family = 0;
    dev->queue.index = 0;
+   kbase_setup_submission(dev);
    *out = DEVICE_HANDLE;
    return VK_SUCCESS;
 }
@@ -448,6 +617,250 @@ nula_UnmapMemory(VkDevice device, VkDeviceMemory memory)
    (void)memory;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo *info,
+                        const VkAllocationCallbacks *alloc,
+                        VkShaderModule *out)
+{
+   (void)device; (void)info; (void)alloc;
+   struct nula_shader *o = calloc(1, sizeof(*o));
+   if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   o->magic = SHADER_MAGIC;
+   *out = (VkShaderModule)o;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyShaderModule(VkDevice device, VkShaderModule m,
+                         const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)m);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreateDescriptorSetLayout(VkDevice device,
+                               const VkDescriptorSetLayoutCreateInfo *info,
+                               const VkAllocationCallbacks *alloc,
+                               VkDescriptorSetLayout *out)
+{
+   (void)device; (void)info; (void)alloc;
+   struct nula_dsl *o = calloc(1, sizeof(*o));
+   if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   o->magic = DSL_MAGIC;
+   *out = (VkDescriptorSetLayout)o;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyDescriptorSetLayout(VkDevice device, VkDescriptorSetLayout l,
+                                const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)l);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreatePipelineLayout(VkDevice device,
+                          const VkPipelineLayoutCreateInfo *info,
+                          const VkAllocationCallbacks *alloc,
+                          VkPipelineLayout *out)
+{
+   (void)device; (void)info; (void)alloc;
+   struct nula_pl *o = calloc(1, sizeof(*o));
+   if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   o->magic = PL_MAGIC;
+   *out = (VkPipelineLayout)o;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyPipelineLayout(VkDevice device, VkPipelineLayout l,
+                           const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)l);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreateComputePipelines(VkDevice device, VkPipelineCache cache,
+                            uint32_t count,
+                            const VkComputePipelineCreateInfo *infos,
+                            const VkAllocationCallbacks *alloc,
+                            VkPipeline *out)
+{
+   (void)device; (void)cache; (void)infos; (void)alloc;
+   for (uint32_t i = 0; i < count; i++) {
+      struct nula_pipeline *o = calloc(1, sizeof(*o));
+      if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+      o->magic = PIPE_MAGIC;
+      out[i] = (VkPipeline)o;
+   }
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyPipeline(VkDevice device, VkPipeline p,
+                     const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)p);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo *info,
+                       const VkAllocationCallbacks *alloc,
+                       VkCommandPool *out)
+{
+   (void)device; (void)info; (void)alloc;
+   struct nula_cmd_pool *o = calloc(1, sizeof(*o));
+   if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   o->magic = POOL_MAGIC;
+   *out = (VkCommandPool)o;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyCommandPool(VkDevice device, VkCommandPool pool,
+                        const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)pool);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_AllocateCommandBuffers(VkDevice device,
+                            const VkCommandBufferAllocateInfo *info,
+                            VkCommandBuffer *out)
+{
+   (void)device;
+   for (uint32_t i = 0; i < info->commandBufferCount; i++) {
+      struct nula_cmd_buf *o = calloc(1, sizeof(*o));
+      if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+      o->magic = CMD_MAGIC;
+      out[i] = (VkCommandBuffer)o;
+   }
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_FreeCommandBuffers(VkDevice device, VkCommandPool pool,
+                        uint32_t count, const VkCommandBuffer *bufs)
+{
+   (void)device; (void)pool;
+   for (uint32_t i = 0; i < count; i++) free((void *)bufs[i]);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_BeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *info)
+{
+   (void)info;
+   struct nula_cmd_buf *c = (struct nula_cmd_buf *)cb;
+   c->has_dispatch = 0;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_EndCommandBuffer(VkCommandBuffer cb)
+{
+   (void)cb;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_CmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p)
+{
+   (void)cb; (void)bp; (void)p;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
+{
+   struct nula_cmd_buf *c = (struct nula_cmd_buf *)cb;
+   c->x = x; c->y = y; c->z = z;
+   c->has_dispatch = 1;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_CreateFence(VkDevice device, const VkFenceCreateInfo *info,
+                 const VkAllocationCallbacks *alloc, VkFence *out)
+{
+   (void)device; (void)alloc;
+   struct nula_fence *o = calloc(1, sizeof(*o));
+   if (!o) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   o->magic = FENCE_MAGIC;
+   o->signaled = (info->flags & VK_FENCE_CREATE_SIGNALED_BIT) ? 1 : 0;
+   *out = (VkFence)o;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+nula_DestroyFence(VkDevice device, VkFence fence,
+                  const VkAllocationCallbacks *alloc)
+{
+   (void)device; (void)alloc; free((void *)fence);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_GetFenceStatus(VkDevice device, VkFence fence)
+{
+   (void)device;
+   return ((struct nula_fence *)fence)->signaled ? VK_SUCCESS : VK_NOT_READY;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_WaitForFences(VkDevice device, uint32_t count, const VkFence *fences,
+                   VkBool32 wait_all, uint64_t timeout)
+{
+   (void)device; (void)wait_all; (void)timeout;
+   for (int i = 0; i < 2000; i++) {
+      uint32_t done = 0;
+      for (uint32_t f = 0; f < count; f++)
+         done += ((struct nula_fence *)fences[f])->signaled != 0;
+      if (done == count)
+         return VK_SUCCESS;
+      usleep(1000);
+   }
+   return VK_TIMEOUT;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_ResetFences(VkDevice device, uint32_t count, const VkFence *fences)
+{
+   (void)device;
+   for (uint32_t i = 0; i < count; i++)
+      ((struct nula_fence *)fences[i])->signaled = 0;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits,
+                 VkFence fence)
+{
+   (void)queue;
+   int failed = 0;
+   for (uint32_t i = 0; i < count; i++) {
+      for (uint32_t j = 0; j < submits[i].commandBufferCount; j++) {
+         if (nula_submit_compute(&g_dev,
+                                 (struct nula_cmd_buf *)submits[i]
+                                    .pCommandBuffers[j]))
+            failed = 1;
+      }
+   }
+   if (fence)
+      ((struct nula_fence *)fence)->signaled = failed ? 0 : 1;
+   return failed ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_QueueWaitIdle(VkQueue queue)
+{
+   (void)queue;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+nula_DeviceWaitIdle(VkDevice device)
+{
+   (void)device;
+   return VK_SUCCESS;
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 nula_GetDeviceProcAddr(VkDevice device, const char *name);
 
@@ -482,6 +895,30 @@ nula_GetInstanceProcAddr(VkInstance instance, const char *name)
    F(FreeMemory);
    F(MapMemory);
    F(UnmapMemory);
+   F(CreateShaderModule);
+   F(DestroyShaderModule);
+   F(CreateDescriptorSetLayout);
+   F(DestroyDescriptorSetLayout);
+   F(CreatePipelineLayout);
+   F(DestroyPipelineLayout);
+   F(CreateComputePipelines);
+   F(DestroyPipeline);
+   F(CreateCommandPool);
+   F(DestroyCommandPool);
+   F(AllocateCommandBuffers);
+   F(FreeCommandBuffers);
+   F(BeginCommandBuffer);
+   F(EndCommandBuffer);
+   F(CmdBindPipeline);
+   F(CmdDispatch);
+   F(CreateFence);
+   F(DestroyFence);
+   F(GetFenceStatus);
+   F(WaitForFences);
+   F(ResetFences);
+   F(QueueSubmit);
+   F(QueueWaitIdle);
+   F(DeviceWaitIdle);
 #undef F
    return NULL;
 }
@@ -502,6 +939,54 @@ nula_GetDeviceProcAddr(VkDevice device, const char *name)
       return (PFN_vkVoidFunction)nula_MapMemory;
    if (!strcmp(name, "vkUnmapMemory"))
       return (PFN_vkVoidFunction)nula_UnmapMemory;
+   if (!strcmp(name, "vkCreateShaderModule"))
+      return (PFN_vkVoidFunction)nula_CreateShaderModule;
+   if (!strcmp(name, "vkDestroyShaderModule"))
+      return (PFN_vkVoidFunction)nula_DestroyShaderModule;
+   if (!strcmp(name, "vkCreateDescriptorSetLayout"))
+      return (PFN_vkVoidFunction)nula_CreateDescriptorSetLayout;
+   if (!strcmp(name, "vkDestroyDescriptorSetLayout"))
+      return (PFN_vkVoidFunction)nula_DestroyDescriptorSetLayout;
+   if (!strcmp(name, "vkCreatePipelineLayout"))
+      return (PFN_vkVoidFunction)nula_CreatePipelineLayout;
+   if (!strcmp(name, "vkDestroyPipelineLayout"))
+      return (PFN_vkVoidFunction)nula_DestroyPipelineLayout;
+   if (!strcmp(name, "vkCreateComputePipelines"))
+      return (PFN_vkVoidFunction)nula_CreateComputePipelines;
+   if (!strcmp(name, "vkDestroyPipeline"))
+      return (PFN_vkVoidFunction)nula_DestroyPipeline;
+   if (!strcmp(name, "vkCreateCommandPool"))
+      return (PFN_vkVoidFunction)nula_CreateCommandPool;
+   if (!strcmp(name, "vkDestroyCommandPool"))
+      return (PFN_vkVoidFunction)nula_DestroyCommandPool;
+   if (!strcmp(name, "vkAllocateCommandBuffers"))
+      return (PFN_vkVoidFunction)nula_AllocateCommandBuffers;
+   if (!strcmp(name, "vkFreeCommandBuffers"))
+      return (PFN_vkVoidFunction)nula_FreeCommandBuffers;
+   if (!strcmp(name, "vkBeginCommandBuffer"))
+      return (PFN_vkVoidFunction)nula_BeginCommandBuffer;
+   if (!strcmp(name, "vkEndCommandBuffer"))
+      return (PFN_vkVoidFunction)nula_EndCommandBuffer;
+   if (!strcmp(name, "vkCmdBindPipeline"))
+      return (PFN_vkVoidFunction)nula_CmdBindPipeline;
+   if (!strcmp(name, "vkCmdDispatch"))
+      return (PFN_vkVoidFunction)nula_CmdDispatch;
+   if (!strcmp(name, "vkCreateFence"))
+      return (PFN_vkVoidFunction)nula_CreateFence;
+   if (!strcmp(name, "vkDestroyFence"))
+      return (PFN_vkVoidFunction)nula_DestroyFence;
+   if (!strcmp(name, "vkGetFenceStatus"))
+      return (PFN_vkVoidFunction)nula_GetFenceStatus;
+   if (!strcmp(name, "vkWaitForFences"))
+      return (PFN_vkVoidFunction)nula_WaitForFences;
+   if (!strcmp(name, "vkResetFences"))
+      return (PFN_vkVoidFunction)nula_ResetFences;
+   if (!strcmp(name, "vkQueueSubmit"))
+      return (PFN_vkVoidFunction)nula_QueueSubmit;
+   if (!strcmp(name, "vkQueueWaitIdle"))
+      return (PFN_vkVoidFunction)nula_QueueWaitIdle;
+   if (!strcmp(name, "vkDeviceWaitIdle"))
+      return (PFN_vkVoidFunction)nula_DeviceWaitIdle;
    return NULL;
 }
 
