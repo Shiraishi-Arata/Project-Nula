@@ -1216,10 +1216,43 @@ fn rendertest() -> io::Result<()> {
     ] {
         push(&mut stream, move32(reg, val));
     }
-    push(&mut stream, move48(40, fbd_ptr_val & 0xffffffffffff));
-    push(&mut stream, move32(41, (fbd_ptr_val >> 48) as u32));
-    push(&mut stream, move32(42, 0)); // bbox min x=0, y=0
-    push(&mut stream, move32(43, (w - 1) | ((h - 1) << 16))); // bbox max
+    // RUN_FULLSCREEN uses the FULLSCREEN SR map: r40 = tiler context,
+    // r42 = scissor box, r56 = tiler (primitive) flags.
+    push(&mut stream, move48(40, tiler_va));
+    push(&mut stream, move32(41, 0));
+    let scissor = g
+        .pack(
+            "Scissor",
+            &[
+                ("Scissor Minimum X", genxml::Value::Num(0)),
+                ("Scissor Minimum Y", genxml::Value::Num(0)),
+                ("Scissor Maximum X", genxml::Value::Num(w as u64)),
+                ("Scissor Maximum Y", genxml::Value::Num(h as u64)),
+            ],
+        )
+        .map_err(err)?;
+    push(&mut stream, move32(42, scissor[0]));
+    push(&mut stream, move32(43, scissor[1]));
+    let tiler_flags = g
+        .pack(
+            "Primitive Flags",
+            &[
+                ("Point size array format", genxml::Value::Num(0)),
+                ("Primitive Index Enable", genxml::Value::Num(0)),
+                ("Primitive Index Override", genxml::Value::Num(0)),
+                ("Allow rotating primitives", genxml::Value::Num(0)),
+                ("Low Depth Cull", genxml::Value::Num(0)),
+                ("High Depth Cull", genxml::Value::Num(0)),
+                ("Secondary Shader", genxml::Value::Num(0)),
+                ("Primitive restart", genxml::Value::Num(0)),
+                ("Layer index enable", genxml::Value::Num(0)),
+                ("Scissor array enable", genxml::Value::Num(0)),
+                ("Position FIFO format", genxml::Value::Num(0)),
+                ("View mask", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    push(&mut stream, move32(56, tiler_flags[0]));
     push(&mut stream, move48(8, dcd_va));
     push(&mut stream, move32(9, 0));
     // r60 is the tile buffer descriptor consumed by the BLEND in the
@@ -1283,6 +1316,11 @@ fn rendertest() -> io::Result<()> {
     for word in &heap_set {
         frag_stream.extend_from_slice(&word.to_le_bytes());
     }
+    // FRAGMENT SR map: r40 = FBD pointer, r42/43 = bounding box.
+    fpush(&mut frag_stream, move48(40, fbd_ptr_val & 0xffffffffffff));
+    fpush(&mut frag_stream, move32(41, (fbd_ptr_val >> 48) as u32));
+    fpush(&mut frag_stream, move32(42, 0));
+    fpush(&mut frag_stream, move32(43, (w - 1) | ((h - 1) << 16)));
     fpush(&mut frag_stream, move48(14, first_chunk));
     fpush(&mut frag_stream, move32(15, 0));
     fpush(&mut frag_stream, move48(16, first_chunk + 1024 * 1024));
