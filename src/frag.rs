@@ -156,6 +156,25 @@ pub fn build_buffer_descriptor(
     )
 }
 
+/// Build an Attribute descriptor referencing a bound buffer.
+pub fn build_attribute_descriptor(
+    g: &GenXml,
+    buffer_index: u32,
+    offset: u32,
+    stride: u32,
+    format: u32,
+) -> Result<Vec<u32>, String> {
+    g.pack_with_zero_defaults(
+        "Attribute",
+        &[
+            ("Format", Value::Num(format as u64)),
+            ("Offset", Value::Num(offset as u64)),
+            ("Buffer index", Value::Num(buffer_index as u64)),
+            ("Stride", Value::Num(stride as u64)),
+        ],
+    )
+}
+
 /// Build a blend descriptor that just writes the source colour (opaque).
 pub fn build_blend(g: &GenXml) -> Result<Vec<u32>, String> {
     g.pack_with_zero_defaults(
@@ -206,6 +225,20 @@ mod tests {
         assert_eq!(get("Type"), 9); // Descriptor Type::Buffer
         assert_eq!(get("Address"), 0x5fff000000);
         assert_eq!(get("Size"), 0x100000);
+    }
+
+    #[test]
+    fn attribute_descriptor_roundtrip() {
+        let g = GenXml::load();
+        let words =
+            build_attribute_descriptor(&g, 13, 0x40, 16, 0x1234).unwrap();
+        let fields = g.unpack("Attribute", &words).unwrap();
+        let get = |name: &str| fields.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(get("Type"), 5); // Descriptor Type::Attribute
+        assert_eq!(get("Buffer index"), 13);
+        assert_eq!(get("Offset"), 0x40);
+        assert_eq!(get("Stride"), 16);
+        assert_eq!(get("Format"), 0x1234);
     }
 
     #[test]
