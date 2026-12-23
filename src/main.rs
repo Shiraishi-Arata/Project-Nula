@@ -418,11 +418,44 @@ fn synctest() -> io::Result<()> {
     let output = unsafe { user_io.add(2 * ps) };
 
     // MOVE48 r8, target_va ; MOVE32 r10, 1 ; SYNC_ADD32 scope=System
-    let stream: Vec<[u8; 16]> = vec![
-        move48(8, target_va),
-        move32(10, 1),
-        sync_add32(0, 10, 8),
-    ];
+    let mut stream: Vec<[u8; 16]> = Vec::new();
+    if std::env::var("NULA_S2_CTX").is_ok() {
+        let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
+        unsafe {
+            std::ptr::write_bytes(ctx_ptr, 0, ps);
+            (ctx_ptr as *mut u64).write_unaligned(target_va);
+            cache_clean(ctx_ptr, 64);
+        }
+        println!("ctx BO 0x{ctx_va:x}");
+        stream.push(move48(90, ctx_va));
+    }
+    if std::env::var("NULA_S2_TDESC").is_ok() {
+        let (p, v) = dev.alloc_map(512 * 1024)?;
+        unsafe { std::ptr::write_bytes(p, 0, 512 * 1024) };
+        println!("tdesc BO 0x{v:x}");
+    }
+    if std::env::var("NULA_S2_SPD").is_ok() {
+        let g = genxml::GenXml::load();
+        let spd = g
+            .pack_with_zero_defaults(
+                "Shader Program",
+                &[
+                    ("Type", genxml::Value::Name("Shader")),
+                    ("Stage", genxml::Value::Name("Fragment")),
+                    ("Register allocation", genxml::Value::Name("64 Per Thread")),
+                    ("Binary", genxml::Value::Num(target_va)),
+                ],
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        let (sp, sv) = write_words(&dev, &spd)?;
+        let _ = sp;
+        println!("spd BO 0x{sv:x}");
+        stream.push(move48(20, sv));
+        stream.push(move32(21, 0));
+    }
+    stream.push(move48(8, target_va));
+    stream.push(move32(10, 1));
+    stream.push(sync_add32(0, 10, 8));
     let mut off = 0usize;
     for ins in &stream {
         unsafe { std::ptr::copy_nonoverlapping(ins.as_ptr(), ring_ptr.add(off), 16) };
@@ -456,7 +489,43 @@ fn synctest() -> io::Result<()> {
         (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
     };
     println!("target value after sync: {seen} (extract={extract})");
-    let ok = seen == 1;
+    let mut ok = seen == 1;
+
+    if ok && std::env::var("NULA_S2_TWOENTRY").is_ok() {
+        // Second ring entry with the same sync: does a sync in a later ring
+        // entry retire?
+        let second: Vec<[u8; 16]> = vec![
+            move48(8, target_va),
+            move32(10, 1),
+            sync_add32(0, 10, 8),
+        ];
+        let mut off2 = 0usize;
+        for ins in &second {
+            unsafe { std::ptr::copy_nonoverlapping(ins.as_ptr(), ring_ptr.add(cmd_len as usize + off2), 16) };
+            off2 += 16;
+        }
+        unsafe { cache_clean(ring_ptr, cmd_len as usize + off2) };
+        unsafe {
+            (input.add(CS_INPUT_INSERT) as *mut u64)
+                .write_volatile(cmd_len + off2 as u64);
+            cache_clean(input.add(CS_INPUT_INSERT), 8);
+            gpu_wmb();
+        }
+        dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+        let mut seen2 = 0u32;
+        for _ in 0..300 {
+            unsafe { cache_invalidate(target_ptr, 4) };
+            seen2 = target[0] as u32;
+            if seen2 != 1 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let extract2 = unsafe {
+            cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+            (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+        };
+        println!("second entry: target={seen2} extract={extract2}/{}", cmd_len + off2 as u64);
+        ok = seen2 == 2;
+    }
 
     unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
     let mut term = CsQueueTerminate {
