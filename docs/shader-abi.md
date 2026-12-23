@@ -48,3 +48,29 @@ What it tells us:
 - `tools/shaderdump.c` - LD_PRELOAD dumper for EXEC_VA mappings.
 - `tools/minimal_gl.c` - smallest GLES2 client that compiles a solid-colour
   fragment shader.
+
+## The SPD pool in the reference dumps
+
+Scanning the captured `/dev/mali0` mappings for 32-byte aligned Shader
+Program descriptors (Type = Shader) finds a pool of them in the
+`0x5ffffe6000` mapping, one per stage.  Decoded with
+`nula unpack "Shader Program"`:
+
+```
+0x3980  Stage = Vertex (3)    reg alloc = 32/thread   Preload R48-R63 = 0x3800 (R59..R61)
+        Binary = 0x800000001280
+0x3a00  Stage = Fragment (2)  reg alloc = 32/thread   Preload R48-R63 = 0x3000 (R60,R61)
+        Binary = 0x800000001380
+0x3b00  Stage = Fragment (2)  reg alloc = 32/thread   Preload R48-R63 = 0x7800 (R59..R62)
+        Binary = 0x800000001700      <- the SPD_2 used by RUN_FULLSCREEN
+0x3c80  Stage = Fragment (2)  reg alloc = 32/thread   Requires helper threads
+        Preload R48-R63 = 0x3000 (R60,R61)   Binary = 0x800000001a00
+```
+
+Observations:
+
+- Every shader uses 32 registers per thread; the preload set is the
+  system-value window (r48-r63), with the vertex stage preloading r59-r61.
+- The binaries live in the EXEC zone (0x8000000xxxx).
+- The tiler stage therefore has its own vertex SPD (0x3980), separate from
+  the fragment SPD_2 (0x3b00) that the DCD also points at.
