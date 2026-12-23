@@ -1301,6 +1301,34 @@ fn rendertest() -> io::Result<()> {
     // Init stream: the IDVS descriptor table registers are context state, set
     // once before any work (the reference driver does this at init, not in a
     // per-frame ring entry).  Submit it, drain it, then reuse the ring.
+    // Minimal vertex/tiler shader (NOP with flow = end) and its SPD,
+    // mirroring the reference vertex SPD shape: stage Vertex, 32 regs/thread,
+    // preload of the r48-r63 system-value window (r59-r61).
+    let asm = asm::Assembler::new();
+    let vs_word = asm
+        .encode("NOP", None, &[("flow", asm::Value::Name("end"))])
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.0))?;
+    let (vs_ptr, vs_va) = alloc_exec(&dev, ps)?;
+    unsafe {
+        std::ptr::write_bytes(vs_ptr, 0, ps);
+        (vs_ptr as *mut u64).write_unaligned(vs_word);
+        cache_clean(vs_ptr, 8);
+    }
+    let vs_spd_words = g
+        .pack_with_zero_defaults(
+            "Shader Program",
+            &[
+                ("Type", genxml::Value::Name("Shader")),
+                ("Stage", genxml::Value::Name("Vertex")),
+                ("Register allocation", genxml::Value::Name("32 Per Thread")),
+                ("Preload.R48-R63", genxml::Value::Num(0x3800)),
+                ("Binary", genxml::Value::Num(vs_va)),
+            ],
+        )
+        .map_err(err)?;
+    let (_vspd_ptr, vspd_va) = write_words(&dev, &vs_spd_words)?;
+    println!("VS shader 0x{vs_va:x} word 0x{vs_word:016x}, SPD 0x{vspd_va:x}");
+
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
@@ -1313,6 +1341,9 @@ fn rendertest() -> io::Result<()> {
     }
     for reg in [8u8] {
         ipush(&mut init_stream, move48(reg, fau_va));
+    }
+    for reg in [16u8] {
+        ipush(&mut init_stream, move48(reg, vspd_va));
     }
     for reg in [20u8] {
         ipush(&mut init_stream, move48(reg, spd_va));
