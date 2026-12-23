@@ -483,9 +483,11 @@ fn synctest() -> io::Result<()> {
         let _ = sp;
         println!("spd BO 0x{sv:x}");
         stream.push(move48(20, sv));
-        stream.push(move32(21, 0));
     }
     stream.push(move48(8, target_va));
+    if std::env::var("NULA_S2_R9").is_ok() {
+        stream.push(move32(9, 0));
+    }
     stream.push(move32(10, 1));
     stream.push(sync_add32(0, 10, 8));
     let mut off = 0usize;
@@ -1091,7 +1093,7 @@ fn rendertest() -> io::Result<()> {
         tiler_mask: 1,
         fragment_mask: !0u64,
         compute_mask: !0u64,
-        cs_min: 1,
+        cs_min: 3,
         priority: 0,
         tiler_max: 1,
         fragment_max: 64,
@@ -1136,7 +1138,7 @@ fn rendertest() -> io::Result<()> {
     // The reference group binds all three CS (VT, FRAG, COMPUTE); the heap is
     // group-scoped, so bind the other two queues too.
     let mut extra_queues: Vec<(*mut u8, u64, *mut u8)> = Vec::new();
-    for csi in [] as [u8; 0] {
+    for csi in [1u8, 2u8] {
         let (r_ptr, r_va) = dev.alloc_map(ring_size)?;
         unsafe { std::ptr::write_bytes(r_ptr, 0, ring_size) };
         let mut reg = CsQueueRegister {
@@ -1283,7 +1285,6 @@ fn rendertest() -> io::Result<()> {
     // Sync LAST: in the reference stream the completion sync is always the
     // final instruction of a ring entry.
     ipush(&mut init_stream, move48(8, done_va));
-    ipush(&mut init_stream, move32(9, 0));
     ipush(&mut init_stream, move32(10, 1));
     ipush(&mut init_stream, sync_add32(0, 10, 8));
     let init_len = init_stream.len() as u64;
@@ -1460,7 +1461,6 @@ fn rendertest() -> io::Result<()> {
     // IDVS SR r8:r9 is FAU_0, not the DCD (the DCD goes through r66).  Point it
     // at our FAU page so IDVS has a valid descriptor pointer.
     push(&mut stream, move48(8, fau_va));
-    push(&mut stream, move32(9, 0));
     // r60 is the tile buffer descriptor consumed by the BLEND in the
     // shader.  The reference writes it after RUN, but that only takes effect
     // for the *next* job - the first job needs it before RUN.
@@ -1472,9 +1472,7 @@ fn rendertest() -> io::Result<()> {
         stream.extend_from_slice(&word.to_le_bytes());
     }
     push(&mut stream, move48(14, first_chunk));
-    push(&mut stream, move32(15, 0));
     push(&mut stream, move48(16, first_chunk + 1024 * 1024));
-    push(&mut stream, move32(17, 0));
     let finish_tiling = g.pack("CS FINISH_TILING", &[]).map_err(err)?;
     for word in &finish_tiling {
         stream.extend_from_slice(&word.to_le_bytes());
@@ -1531,9 +1529,7 @@ fn rendertest() -> io::Result<()> {
     fpush(&mut frag_stream, move32(42, 0));
     fpush(&mut frag_stream, move32(43, (w - 1) | ((h - 1) << 16)));
     fpush(&mut frag_stream, move48(14, first_chunk));
-    fpush(&mut frag_stream, move32(15, 0));
     fpush(&mut frag_stream, move48(16, first_chunk + 1024 * 1024));
-    fpush(&mut frag_stream, move32(17, 0));
     let finish = g
         .pack(
             "CS FINISH_FRAGMENT",
@@ -1563,7 +1559,6 @@ fn rendertest() -> io::Result<()> {
         frag_stream.extend_from_slice(&word.to_le_bytes());
     }
     fpush(&mut frag_stream, move48(8, done_va));
-    fpush(&mut frag_stream, move32(9, 0));
     fpush(&mut frag_stream, move32(10, 1));
     fpush(&mut frag_stream, sync_add32(0, 10, 8));
     unsafe {
@@ -1712,7 +1707,6 @@ fn regtest() -> io::Result<()> {
         stream.extend_from_slice(&move32(r, 1));
     }
     stream.extend_from_slice(&move48(8, done_va));
-    stream.extend_from_slice(&move32(9, 0));
     stream.extend_from_slice(&move32(10, 1));
     stream.extend_from_slice(&sync_add32(0, 10, 8));
 
