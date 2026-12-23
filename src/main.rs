@@ -1008,6 +1008,16 @@ fn alloc_exec(dev: &Device, size: usize) -> io::Result<(*mut u8, u64)> {
 }
 
 /// Milestone 4: submit a fullscreen fragment job (NOP.end shader).
+/// Keep the kbase queues/context alive for NULA_HOLD seconds so the kernel
+/// debugfs state (active_groups) can be inspected from another shell.
+fn maybe_hold() {
+    if let Ok(v) = std::env::var("NULA_HOLD") {
+        let secs: u64 = v.parse().unwrap_or(15);
+        println!("holding queues for {secs}s for debugfs inspection");
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+}
+
 fn rendertest() -> io::Result<()> {
     let dev = handshake()?;
     let g = genxml::GenXml::load();
@@ -1656,6 +1666,7 @@ fn rendertest() -> io::Result<()> {
         println!("VT minimal ctx last_error: 0x{last_error:x}");
         let pl_min = unsafe { slice::from_raw_parts(pl_ptr, 8) };
         println!("VT minimal polygon list head: {:02x?}", pl_min);
+        maybe_hold();
         return Ok(());
     }
     unsafe {
@@ -2223,6 +2234,7 @@ fn rendertest() -> io::Result<()> {
     println!("position buffer (LEA_BUF): {:08x?} written: {pos_written}", pos);
     println!("position buffer (FAU abs): {:08x?} written: {abs_written}", pos_abs);
 
+    maybe_hold();
     unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
     let mut term = CsQueueTerminate { buffer_gpu_addr: ring_va };
     dev.ioctl(CS_QUEUE_TERMINATE, &mut term)?;

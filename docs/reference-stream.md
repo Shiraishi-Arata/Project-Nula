@@ -542,3 +542,27 @@ blocked reason and the raw CS words at CMD_PTR - a kernel-side view of
 both PanVK's and Nula's live queues.  For a working PanVK VT queue it
 shows `REQ_RESOURCE [TILER]: 1 [IDVS]: 1`, `BLOCKED_REASON: UNBLOCKED`,
 and CALL entries into the code BO.
+
+## Kernel-side tiler heap statistics for Nula
+
+With `NULA_HOLD=<seconds>` keeping the queues alive after submission, the
+per-context debugfs files can be read from another shell
+(`/sys/kernel/debug/mali0/ctx/<pid>_<id>/`).  For a held VT-only run:
+
+```
+tiler_heaps:
+  HEAP(gpu_va = 0x6000000000):
+    chunk_size = 1048576  chunk_count = 4  max_chunks = 32
+    chunk gpu_va = 0x6000002000 0x6000102000 0x6000202000 0x6000302000
+tiler_heaps_total:
+  Total number of chunks of all heaps in the context: 4
+  Total allocated memory: 4194304   Peak: 4194304
+```
+
+The kernel heap matches the descriptor Nula writes (first chunk
+0x6000002000, 1 MiB chunks); the extra chunks are the initial_chunks=4
+the heap was created with.  The `groups` file additionally prints the
+bound queue (ring address, insert/extract, active) and the raw CS words at
+CMD_PTR - a kernel-side copy of the submitted stream.  At hold time after
+the run, insert == extract and the queue is inactive; the group shows
+CSG NR -1, run state 4 (idle).
