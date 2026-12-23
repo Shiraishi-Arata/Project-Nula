@@ -118,7 +118,7 @@ pub fn build_tiler_context(
         "Tiler Context",
         &[
             ("Polygon List", Value::Num(polygon_list)),
-            ("Hierarchy Mask", Value::Num(0)),
+            ("Hierarchy Mask", Value::Num(0xff)),
             ("Sample Pattern", Value::Name("Single-sampled")),
             ("Sample test disable", Value::Num(0)),
             ("First provoking vertex", Value::Num(0)),
