@@ -1148,7 +1148,7 @@ fn rendertest() -> io::Result<()> {
         tiler_max: 1,
         fragment_max: 64,
         compute_max: 64,
-        csi_handlers: 0,
+        csi_handlers: 1, /* BASE_CSF_TILER_OOM_EXCEPTION_FLAG */
         ..Default::default()
     };
     dev.ioctl(CS_GROUP_CREATE, &mut group)?;
@@ -1363,6 +1363,10 @@ fn rendertest() -> io::Result<()> {
     println!("VS shader 0x{vs_va:x} {} SPD 0x{vspd_va:x}",
              if use_ref_vs { "reference vector".to_string() } else { format!("word 0x{vs_word:016x}") });
 
+    // Tiler OOM exception handler: the firmware needs one registered (and
+    // the group created with the flag) before it will hand tiler work off.
+    let (handler_ptr, handler_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(handler_ptr, 0, ps) };
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
@@ -1387,6 +1391,21 @@ fn rendertest() -> io::Result<()> {
     ipush(&mut init_stream, move48(8, done_va));
     ipush(&mut init_stream, move32(10, 1));
     ipush(&mut init_stream, sync_add32(0, 10, 8));
+    ipush(&mut init_stream, move48(86, handler_va));
+    ipush(&mut init_stream, move32(88, ps as u32));
+    let exc = g
+        .pack(
+            "CS SET_EXCEPTION_HANDLER",
+            &[
+                ("Exception Type", genxml::Value::Name("Tiler OOM")),
+                ("Length", genxml::Value::Num(88)),
+                ("Address", genxml::Value::Num(86)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &exc {
+        init_stream.extend_from_slice(&word.to_le_bytes());
+    }
     let init_len = init_stream.len() as u64;
     unsafe {
         std::ptr::copy_nonoverlapping(init_stream.as_ptr(), ring_ptr, init_stream.len());
