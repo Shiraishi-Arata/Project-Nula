@@ -344,3 +344,36 @@ Captured with `ioctldump` on a working `vulkaninfo` run (PanVK) and on
 
 So the missing tiler launch is not a missing kbase ioctl - the device
 setup is equivalent.
+
+## Live PanVK context capture (working glmark run under malidump)
+
+Ran glmark2-wayland in the chroot through zink/PanVK with the malidump
+LD_PRELOAD (37 mappings captured, glmark score 301).  Scanning the dumps
+with `tools/scan_dumps.py` finds the VT subqueue context at
+`0x5ffffe6000 + 0x380`:
+
+```
+syncobjs  0x5ffff9a000   iter_sb 6   last_error 0
+reg_dump  0x5ffffe6300
+desc ring {syncobj 0x5ffff9a0c0, ptr 0x5fffe19000, pos 0}
+tiler heap 0x5ffff9b000   geom 0x5ffff9c010
+td_count 1, 0x70 flags 0x1000000
+```
+
+The layout is exactly what Nula stores (`iter_sb` is a rotating value
+from `cs_next_iter_sb`, not a constant).  Locating tiler contexts by the
+heap pointer (`0x5ffff9b000`) in the `0x5ffe170000` mapping at +0x400:
+
+```
+polygon list 0x000e00600d3d0500  hierarchy mask 0xfe
+fb 800x600 (minus one)           heap 0x5ffff9b000  geom 0x5ffff9c010
+completed top == bottom         private state word0 0x5c
+```
+
+So the driver-written fields of PanVK's tiler context match ours, and
+the private state is firmware-written - Nula must leave it zero.  Two
+fixes resulted: `build_tiler_context` no longer pre-sets private state
+word 0 to 1 (that value came from a mid-processing capture), and the
+subqueue `reg_dump_addr` now has its own page instead of aliasing the
+SRT.  Neither fix makes Nula's tiler launch: a full IDVS run still shows
+polygon list and completed top/bottom zero with last_error 0.

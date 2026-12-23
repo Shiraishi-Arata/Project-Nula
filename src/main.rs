@@ -1300,6 +1300,11 @@ fn rendertest() -> io::Result<()> {
     //   MOVE48 r66 = tiler heap context
     //   HEAP_SET r66
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
+    // Dedicated fault register-dump page: the live PanVK context points at
+    // its own region, and aliasing it with the SRT page would let a fault
+    // dump overwrite the shader resource table.
+    let (regdump_ptr, regdump_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(regdump_ptr, 0, ps) };
     // Tile descriptor ring buffer shared by the VT tiler and the fragment
     // queue (RENDER_DESC_RINGBUF_SIZE = 512 KiB in the reference driver).
     let (tdesc_ptr, tdesc_va) = dev.alloc_map(512 * 1024)?;
@@ -1333,7 +1338,7 @@ fn rendertest() -> io::Result<()> {
         // iter_sb: the scoreboard iterator the firmware uses.  The reference
         // context has 3 (the first endpoint of the SET_SB_ENTRY sequence).
         (ctx_ptr.add(8) as *mut u32).write_unaligned(3);
-        (ctx_ptr.add(16) as *mut u64).write_unaligned(idvs_desc_va);
+        (ctx_ptr.add(16) as *mut u64).write_unaligned(regdump_va);
         (ctx_ptr.add(24) as *mut u64).write_unaligned(sync_va + 192);
         (ctx_ptr.add(32) as *mut u64).write_unaligned(tdesc_va);
         (ctx_ptr.add(40) as *mut u32).write_unaligned(0);

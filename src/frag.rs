@@ -134,8 +134,10 @@ pub fn build_tiler_context(
             ("Completed bottom", Value::Num(0)),
         ],
     )?;
-    // Private state word 0: the reference tiler descriptor has 1 here.
-    words[24] = 1;
+    // Private state is firmware-managed: a live PanVK tiler context has
+    // firmware values here (e.g. 0x5c at word 24), so the driver must
+    // leave it zero.  An earlier capture mid-processing showed 1 and we
+    // wrongly pre-set it.
     Ok(words)
 }
 
