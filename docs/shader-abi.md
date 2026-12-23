@@ -104,3 +104,24 @@ inputs through `LD_PKA`, which is why the SPD's preload mask is 0x3800.
 A Nula vertex shader therefore needs a position buffer descriptor in the
 buffer table, the `LEA_BUF_IMM`/`STORE` pair, and a real position
 computation - not just a `NOP.end`.
+
+## Buffer table derivation - what the dumps can and cannot show
+
+The reference VS does `LEA_BUF_IMM` with `encoded_buffer_table_index = 13`
+(staging register r4), then the final store has `src0 = r64`. Two readings
+are open:
+
+1. `LEA_BUF_IMM` materialises the position buffer address in r4:r5 and the
+   store's address comes from that pair; `src0 = r64` is a different operand.
+2. The store's address really is r64 (a value the firmware preloads), and
+   `LEA_BUF_IMM` is for an unrelated descriptor.
+
+The SRT_2 table at `0x5fff9a0944` (16 bytes per entry) starts with
+`0x000000200100005f`, which is not a GPU virtual address under our current
+`Resource` descriptor model, and the FAU constant block it points at
+(`0x5ffec00000`) is outside every captured mapping, so its contents cannot be
+inspected from the dumps.
+
+Resolving this needs more ISA field semantics than `isa-v9-v14.xml` carries
+(it names fields but does not describe them), or a capture that includes the
+constant block.
