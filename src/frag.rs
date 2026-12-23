@@ -139,6 +139,23 @@ pub fn build_tiler_context(
     Ok(words)
 }
 
+/// Build a Buffer descriptor: type Buffer, size and a 64-bit GPU address.
+/// This is the shape of the position/attribute buffers the vertex stage reads.
+pub fn build_buffer_descriptor(
+    g: &GenXml,
+    address: u64,
+    size: u32,
+) -> Result<Vec<u32>, String> {
+    g.pack_with_zero_defaults(
+        "Buffer",
+        &[
+            ("Type", Value::Name("Buffer")),
+            ("Size", Value::Num(size as u64)),
+            ("Address", Value::Num(address)),
+        ],
+    )
+}
+
 /// Build a blend descriptor that just writes the source colour (opaque).
 pub fn build_blend(g: &GenXml) -> Result<Vec<u32>, String> {
     g.pack_with_zero_defaults(
@@ -178,6 +195,17 @@ mod tests {
         assert_eq!(words[0] & (1 << 9), 1 << 9); // Enable
         assert_eq!(words[2] & 0x3, 1); // Internal.Mode = Opaque
         assert_eq!(words[1] & 0x3, 2); // Equation.RGB.A = Src
+    }
+
+    #[test]
+    fn buffer_descriptor_roundtrip() {
+        let g = GenXml::load();
+        let words = build_buffer_descriptor(&g, 0x5fff000000, 0x100000).unwrap();
+        let fields = g.unpack("Buffer", &words).unwrap();
+        let get = |name: &str| fields.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(get("Type"), 9); // Descriptor Type::Buffer
+        assert_eq!(get("Address"), 0x5fff000000);
+        assert_eq!(get("Size"), 0x100000);
     }
 
     #[test]
