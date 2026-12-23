@@ -1029,8 +1029,11 @@ fn rendertest() -> io::Result<()> {
     unsafe { std::ptr::write_bytes(pl_ptr, 0, pl_size) };
     let (geom_ptr, geom_va) = dev.alloc_map(64 * 1024)?;
     unsafe { std::ptr::write_bytes(geom_ptr, 0, 64 * 1024) };
+    // The tiler descriptor's Heap field holds the heap *descriptor*, not the
+    // heap context used by HEAP_SET.
+    let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
     let tiler_words =
-        frag::build_tiler_context(&g, pl_va, w, h, heap_ctx, geom_va).map_err(err)?;
+        frag::build_tiler_context(&g, pl_va, w, h, hdesc_va, geom_va).map_err(err)?;
     let (tiler_ptr, tiler_va) = write_words(&dev, &tiler_words)?;
     println!("tiler context: va 0x{tiler_va:x} polygon list 0x{pl_va:x}");
 
@@ -1230,7 +1233,6 @@ fn rendertest() -> io::Result<()> {
     //   MOVE48 r66 = tiler heap context
     //   HEAP_SET r66
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
-    let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
     // Tile descriptor ring buffer shared by the VT tiler and the fragment
     // queue (RENDER_DESC_RINGBUF_SIZE = 512 KiB in the reference driver).
     let (tdesc_ptr, tdesc_va) = dev.alloc_map(512 * 1024)?;
