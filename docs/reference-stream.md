@@ -129,3 +129,23 @@ polygon list, so the tiler has nothing to feed the fragment queue and
 Next: split the submission - `RUN_FULLSCREEN` (with the IDVS tiler flags,
 DCD and FBD pointers) on the VT queue, then the fragment job on the fragment
 queue, with the heap-operation bracketing and cross-queue sync between them.
+
+## IDVS descriptor tables
+
+The captured sway fullscreen stream sets IDVS SR descriptor pointers before
+RUN_FULLSCREEN:
+
+```
+r4:r5   = SRT_2   shader resource table
+r8:r9   = FAU_0   embedded constants
+r12:r13 = FAU_2
+r20:r21 = SPD_2   shader program descriptor
+r66     = DCD pointer (RUN_FULLSCREEN's DCD field is this register number)
+r42:r43 = scissor box
+r56     = tiler flags (view mask 1)
+```
+
+Nula has no SRT/SPD tables at all, and previously wrote the DCD into r8 (FAU_0).
+Without a valid SPD the IDVS/tiler stage cannot run its shader, so the tiler
+publishes no tile descriptor and the fragment job can never complete.  Next
+milestone: build the SRT/FAU/SPD descriptors for the fragment program.

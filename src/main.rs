@@ -1278,7 +1278,9 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     push(&mut stream, move32(56, tiler_flags[0]));
-    push(&mut stream, move48(8, dcd_va));
+    // IDVS SR r8:r9 is FAU_0, not the DCD (the DCD goes through r66).  Point it
+    // at our FAU page so IDVS has a valid descriptor pointer.
+    push(&mut stream, move48(8, fau_va));
     push(&mut stream, move32(9, 0));
     // r60 is the tile buffer descriptor consumed by the BLEND in the
     // shader.  The reference writes it after RUN, but that only takes effect
