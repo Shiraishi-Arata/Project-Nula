@@ -1077,7 +1077,10 @@ fn rendertest() -> io::Result<()> {
             &[
                 ("Type", genxml::Value::Name("Shader")),
                 ("Stage", genxml::Value::Name("Fragment")),
-                ("Register allocation", genxml::Value::Name("64 Per Thread")),
+                // Reference SPD_2: coverage bitmask type 1, 32 registers
+                // per thread.
+                ("Fragment coverage bitmask type", genxml::Value::Num(1)),
+                ("Register allocation", genxml::Value::Name("32 Per Thread")),
                 ("Binary", genxml::Value::Num(sh_va)),
             ],
         )
