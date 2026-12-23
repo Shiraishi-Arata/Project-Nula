@@ -179,3 +179,11 @@ a pointer into the arena rather than the buffer table base.
 The FAU entries do not decode as `Buffer` or `Attribute` descriptors either
 (Type 0xf, absurd sizes), so the FAU block is constant data, not the buffer
 table.  The buffer table LEA_BUF indexes is still unidentified.
+
+Scanning the arena dump for GPU pointers finds 39 values, including the
+IDVS descriptor template at 0xa60..0xab8 (0x5fff9a0a00, 0x5fff9a0981,
+0x5fff9a0944, 0x5ffffe9b00, 0x5fff9a0000, 0x5fff9a09b0 - exactly the
+pointers the ring stores into r4/r8/r12/r20) and repeated references to
+0x5ffee00000.  A forced capture of 0x5ffee00000 returns 0 bytes: that
+memory is GPU-only and cannot be read from the CPU, so the buffer table it
+may hold is not inspectable from inside the process.
