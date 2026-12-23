@@ -1528,6 +1528,76 @@ fn rendertest() -> io::Result<()> {
         .map_err(err)?;
     let fbd_ptr_val = (fbd_desc[0] as u64) | ((fbd_desc[1] as u64) << 32);
     println!("FBD pointer descriptor: 0x{fbd_ptr_val:x} (FBD va 0x{fbd_va:x})");
+    if std::env::var("NULA_REF_TMPL").is_ok() {
+    // Register-driven tiler descriptor template, as the reference does it:
+    // load the heap/geometry/buffer template out of the subqueue context and
+    // store it back into descriptor words 0..15, 16..23 and 24..31.
+    push(&mut stream, move48(40, tiler_va));
+    push(&mut stream, move32(41, 0));
+    push(&mut stream, move32(66, 0));
+    push(&mut stream, move32(67, 0));
+    push(&mut stream, move32(68, tiler_words[2]));
+    push(&mut stream, move32(69, tiler_words[3]));
+    push(&mut stream, move32(71, 0));
+    let load_tmpl = g
+        .pack_with_zero_defaults(
+            "CS LOAD_MULTIPLE",
+            &[
+                ("Offset", genxml::Value::Num(0x30)),
+                ("Mask", genxml::Value::Num(0xf)),
+                ("Address", genxml::Value::Num(90)),
+                ("Base Register", genxml::Value::Num(72)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &load_tmpl {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    push(&mut stream, move48(76, 0));
+    push(&mut stream, move48(78, 0));
+    push(&mut stream, move48(80, 0));
+    push(&mut stream, move32(70, 0));
+    for word in &wait_ls {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    for (mask, offset) in [(0xffffu32, 0u32), (0xfc03, 0x40), (0xfc03, 0x60)] {
+        let store_tmpl = g
+            .pack_with_zero_defaults(
+                "CS STORE_MULTIPLE",
+                &[
+                    ("Offset", genxml::Value::Num(offset as u64)),
+                    ("Mask", genxml::Value::Num(mask as u64)),
+                    ("Address", genxml::Value::Num(40)),
+                    ("Base Register", genxml::Value::Num(66)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &store_tmpl {
+            stream.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    push(&mut stream, move32(66, 1));
+    push(&mut stream, move32(67, 0x1000000));
+    push(&mut stream, move32(68, 0));
+    let store_ctx = g
+        .pack_with_zero_defaults(
+            "CS STORE_MULTIPLE",
+            &[
+                ("Offset", genxml::Value::Num(0x70)),
+                ("Mask", genxml::Value::Num(0x3)),
+                ("Address", genxml::Value::Num(90)),
+                ("Base Register", genxml::Value::Num(66)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &store_ctx {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in &wait_ls {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    }
+
     // Reference fragment SR payload (scalar configuration registers).  The
     // pointer-valued ones (r50, r52, ...) cannot be copied; these are the
     // scalar/config values the reference driver programs before RUN.
