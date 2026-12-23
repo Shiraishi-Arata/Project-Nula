@@ -166,8 +166,9 @@ Geometry buffer    = 0x5ffff9c  (address >> 12)
 Private state.Word0 = 1
 ```
 
-The `Polygon List` field decodes to an address far outside the GPU VA space,
-so our Tiler Context layout is wrong somewhere around words 0:1 - the
-reference packs something else there (the value looks like an offset plus a
-flags word rather than a plain 64-bit address).  Heap, geometry buffer and
-private state all decode to sane values, and match what Nula stores.
+Correction: the `Polygon List` value is not driver-written.  PanVK resets it
+to 0 before the run (`cs_move64_to(b, cs_scratch_reg64(b, 0), 0)` in
+`panvk_vX_cmd_draw.c`) and the tiler itself updates words 0:1 while it
+processes, so the odd value is firmware state, not a layout error in our
+genxml.  Heap, geometry buffer and private state decode to sane values and
+match what Nula stores.
