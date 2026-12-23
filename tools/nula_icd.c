@@ -546,6 +546,15 @@ nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
    w[n++] = (1ull << 56) | (8ull << 48) | dev->fau_gpu;    /* MOVE48 r8 FAU_0 */
    w[n++] = (1ull << 56) | (24ull << 48) | dev->tsd_gpu;   /* MOVE48 r24 TSD_0 */
    w[n++] = (1ull << 56) | (16ull << 48) | dev->spd_gpu;   /* MOVE48 r16 SPD_0 */
+   /* Compute workgroup registers: 1x1x1 workgroup with merging allowed,
+    * zero job offset, one workgroup.  RUN_COMPUTE hangs without them. */
+   w[n++] = (2ull << 56) | (33ull << 48) | 0x80000000ull;  /* WG_SIZE */
+   w[n++] = (2ull << 56) | (34ull << 48) | 0ull;           /* JOB_OFFSET_X */
+   w[n++] = (2ull << 56) | (35ull << 48) | 0ull;           /* JOB_OFFSET_Y */
+   w[n++] = (2ull << 56) | (36ull << 48) | 0ull;           /* JOB_OFFSET_Z */
+   w[n++] = (2ull << 56) | (37ull << 48) | 1ull;           /* JOB_SIZE_X */
+   w[n++] = (2ull << 56) | (38ull << 48) | 1ull;           /* JOB_SIZE_Y */
+   w[n++] = (2ull << 56) | (39ull << 48) | 1ull;           /* JOB_SIZE_Z */
    w[n++] = (34ull << 56) | 1ull;                          /* REQ_RESOURCE compute */
    w[n++] = (4ull << 56);                                  /* RUN_COMPUTE */
    w[n++] = (1ull << 56) | (8ull << 48) | dev->sync_gpu;    /* MOVE48 r8 */
