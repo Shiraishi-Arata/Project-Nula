@@ -1350,6 +1350,29 @@ fn rendertest() -> io::Result<()> {
     for word in &heap_set {
         stream.extend_from_slice(&word.to_le_bytes());
     }
+    // Reference tiler pipeline sequencing: wait on each stage's scoreboard
+    // mask and select the matching endpoint before starting the heap
+    // operation.
+    for (mask, ep) in [(0x8u64, 3u64), (0x10, 4), (0x20, 5), (0x40, 6), (0x80, 7)] {
+        let wait = g
+            .pack("CS WAIT", &[("Wait Mask", genxml::Value::Num(mask))])
+            .map_err(err)?;
+        for word in &wait {
+            stream.extend_from_slice(&word.to_le_bytes());
+        }
+        let sbe = g
+            .pack(
+                "CS SET_SB_ENTRY",
+                &[
+                    ("Endpoint entry", genxml::Value::Num(ep)),
+                    ("Other Entry", genxml::Value::Num(0)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &sbe {
+            stream.extend_from_slice(&word.to_le_bytes());
+        }
+    }
     // The tiler heap state machine expects the work to be bracketed with
     // HEAP_OPERATION commands; without them the fragment completion is never
     // accounted for.
