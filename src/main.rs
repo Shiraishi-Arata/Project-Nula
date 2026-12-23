@@ -1133,6 +1133,48 @@ fn rendertest() -> io::Result<()> {
     }
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
 
+    // Init stream: the IDVS descriptor table registers are context state, set
+    // once before any work (the reference driver does this at init, not in a
+    // per-frame ring entry).  Submit it, drain it, then reuse the ring.
+    let (idvs_desc_ptr, idvs_desc_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(idvs_desc_ptr, 0, ps) };
+    let mut init_stream: Vec<u8> = Vec::new();
+    let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+    ipush(&mut init_stream, move48(90, ctx_va));
+    ipush(&mut init_stream, move48(0, 1));
+    for reg in [4u8, 12u8, 20u8] {
+        ipush(&mut init_stream, move48(reg, idvs_desc_va));
+        ipush(&mut init_stream, move32(reg + 1, 0));
+    }
+    ipush(&mut init_stream, move48(8, fau_va));
+    ipush(&mut init_stream, move32(9, 0));
+    ipush(&mut init_stream, move48(8, done_va));
+    ipush(&mut init_stream, move32(9, 0));
+    ipush(&mut init_stream, move32(10, 1));
+    ipush(&mut init_stream, sync_add32(0, 10, 8));
+    let init_len = init_stream.len() as u64;
+    unsafe {
+        std::ptr::copy_nonoverlapping(init_stream.as_ptr(), ring_ptr, init_stream.len());
+        cache_clean(ring_ptr, init_stream.len());
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(init_len);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut init_kick = CsQueueKick { buffer_gpu_addr: ring_va };
+    dev.ioctl(CS_QUEUE_KICK, &mut init_kick)?;
+    let mut init_done = 0u32;
+    for _ in 0..100 {
+        unsafe { cache_invalidate(done_ptr, 4) };
+        init_done = unsafe { (done_ptr as *const u32).read_volatile() };
+        if init_done != 0 { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    println!("init stream {init_len} bytes, sync={init_done}");
+    unsafe {
+        (done_ptr as *mut u32).write_volatile(0);
+        cache_clean(done_ptr, 4);
+    }
+
     for word in &req {
         stream.extend_from_slice(&word.to_le_bytes());
     }
@@ -1302,13 +1344,13 @@ fn rendertest() -> io::Result<()> {
     }
 
     unsafe {
-        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr, stream.len());
-        cache_clean(ring_ptr, stream.len());
+        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr.add(init_len as usize), stream.len());
+        cache_clean(ring_ptr.add(init_len as usize), stream.len());
     }
     let cmd_len = stream.len() as u64;
     println!("submitting {cmd_len} bytes: FBD SR40, bbox, DCD, REQ_RESOURCE tiler, RUN_FULLSCREEN on VT");
     unsafe {
-        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(init_len + cmd_len);
         cache_clean(input.add(CS_INPUT_INSERT), 8);
         gpu_wmb();
     }
