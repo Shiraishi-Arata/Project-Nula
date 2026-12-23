@@ -1066,6 +1066,22 @@ fn rendertest() -> io::Result<()> {
     let (fau_ptr, fau_va) = write_words(&dev, &fau)?;
     println!("FAU: va 0x{fau_va:x} blend at u9");
 
+    // Shader Program Descriptor for the fragment program: descriptor type
+    // Shader, stage Fragment, 64 registers per thread, binary = shader VA.
+    let spd_words = g
+        .pack_with_zero_defaults(
+            "Shader Program",
+            &[
+                ("Type", genxml::Value::Name("Shader")),
+                ("Stage", genxml::Value::Name("Fragment")),
+                ("Register allocation", genxml::Value::Name("64 Per Thread")),
+                ("Binary", genxml::Value::Num(sh_va)),
+            ],
+        )
+        .map_err(err)?;
+    let (_spd_ptr, spd_va) = write_words(&dev, &spd_words)?;
+    println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
+
     // Draw descriptor: zeros except the Shader Environment at word 16.
     let mut dcd = vec![0u32; 32];
     let se = g
@@ -1075,7 +1091,10 @@ fn rendertest() -> io::Result<()> {
                 ("Attribute offset", genxml::Value::Num(0)),
                 ("FAU count", genxml::Value::Num(16)),
                 ("Resources", genxml::Value::Num(0)),
-                ("Shader", genxml::Value::Num(sh_va)),
+                // The Shader Environment's Shader field is the Shader
+                // Program Descriptor, not the shader binary (the reference
+                // DCD holds the same pointer as IDVS SPD_2).
+                ("Shader", genxml::Value::Num(spd_va)),
                 ("Thread storage", genxml::Value::Num(0)),
                 ("FAU", genxml::Value::Num(fau_va)),
             ],
@@ -1263,21 +1282,6 @@ fn rendertest() -> io::Result<()> {
     // per-frame ring entry).  Submit it, drain it, then reuse the ring.
     let (idvs_desc_ptr, idvs_desc_va) = dev.alloc_map(ps)?;
     unsafe { std::ptr::write_bytes(idvs_desc_ptr, 0, ps) };
-    // Shader Program Descriptor for the fragment program: descriptor type
-    // Shader, stage Fragment, 64 registers per thread, binary = shader VA.
-    let spd_words = g
-        .pack_with_zero_defaults(
-            "Shader Program",
-            &[
-                ("Type", genxml::Value::Name("Shader")),
-                ("Stage", genxml::Value::Name("Fragment")),
-                ("Register allocation", genxml::Value::Name("64 Per Thread")),
-                ("Binary", genxml::Value::Num(sh_va)),
-            ],
-        )
-        .map_err(err)?;
-    let (spd_ptr, spd_va) = write_words(&dev, &spd_words)?;
-    println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
@@ -1632,6 +1636,12 @@ fn rendertest() -> io::Result<()> {
         }
     }
     println!("output status words: {}", status.join(" "));
+
+    unsafe { cache_invalidate(pl_ptr, 64); cache_invalidate(tiler_ptr, 128) };
+    let pl_head = unsafe { slice::from_raw_parts(pl_ptr, 16) };
+    let tc_words = unsafe { slice::from_raw_parts(tiler_ptr as *const u32, 32) };
+    println!("polygon list head: {:02x?}", pl_head);
+    println!("tiler ctx words 8..14: {:08x?}", &tc_words[8..14]);
 
     unsafe { cache_invalidate(rt_ptr, 64) };
     let rt_bytes = unsafe { slice::from_raw_parts(rt_ptr, 64) };
