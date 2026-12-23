@@ -1281,6 +1281,8 @@ fn rendertest() -> io::Result<()> {
         //   48 render.tiler_heap
         //   56 render.geom_buf       (address | size >> 12)
         (ctx_ptr as *mut u64).write_unaligned(sync_va);
+        // reg_dump_addr: where a fault dump is written.  Use a valid BO.
+        (ctx_ptr.add(16) as *mut u64).write_unaligned(idvs_desc_va);
         (ctx_ptr.add(24) as *mut u64).write_unaligned(sync_va + 192);
         (ctx_ptr.add(32) as *mut u64).write_unaligned(tdesc_va);
         (ctx_ptr.add(40) as *mut u32).write_unaligned(0);
