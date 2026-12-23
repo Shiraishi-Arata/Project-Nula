@@ -175,3 +175,7 @@ Three facts come out of this:
 So the position buffer descriptor lives in another table (likely the FAU
 block itself, whose entries repeat every 0x200 bytes), and `r4 = SRT_2` is
 a pointer into the arena rather than the buffer table base.
+
+The FAU entries do not decode as `Buffer` or `Attribute` descriptors either
+(Type 0xf, absurd sizes), so the FAU block is constant data, not the buffer
+table.  The buffer table LEA_BUF indexes is still unidentified.
