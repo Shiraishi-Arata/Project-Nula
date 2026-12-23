@@ -1087,14 +1087,16 @@ fn rendertest() -> io::Result<()> {
     //   HEAP_SET r66
     let (ctx_ptr, ctx_va) = dev.alloc_map(ps)?;
     let (hdesc_ptr, hdesc_va) = dev.alloc_map(ps)?;
+    // Reference descriptor (PanVK kbase): size is one chunk, bottom starts
+    // 64 bytes into the base and top ends at base + chunk size.
     let heap_desc_words = g
         .pack(
             "Tiler Heap",
             &[
-                ("Size", genxml::Value::Num(32 * 1024 * 1024)),
+                ("Size", genxml::Value::Num(1024 * 1024)),
                 ("Base", genxml::Value::Num(first_chunk)),
-                ("Bottom", genxml::Value::Num(first_chunk)),
-                ("Top", genxml::Value::Num(first_chunk + 32 * 1024 * 1024)),
+                ("Bottom", genxml::Value::Num(first_chunk + 64)),
+                ("Top", genxml::Value::Num(first_chunk + 1024 * 1024)),
             ],
         )
         .map_err(err)?;
