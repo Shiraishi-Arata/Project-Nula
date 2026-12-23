@@ -257,3 +257,15 @@ the time of the dump.
 Conclusion: the kernel-visible launch path is not the problem - the tiler is
 assigned to Nula's group.  The failure is in how the tiler interprets the job
 (tiler context / primitive state).
+
+## Note on populating ctx+0x30 with the arena template
+
+The descriptor-arena template at 0xa60..0xab8 (0x5fff9a0a00, 0x5fff9a0981,
+0x5fff9a0944, 0x5ffffe9b00, 0x5fff9a0000, 0x5fff9a09b0) is what the reference
+ring copies into the IDVS SR registers r4, r8, r12 and r20 - and that copy is
+already replayed by Nula's stream.
+
+It is not subqueue-context data: the reference context bytes at 0x40..0x68
+are zero (read from the sway dump), and only 0x70 holds {1, 0x1000000}, which
+Nula already writes.  Copying the template into ctx+0x40 would diverge from
+the reference, so it is not done.
