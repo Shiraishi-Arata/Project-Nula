@@ -588,3 +588,17 @@ moment is continuously busy (`CSG NR 0, doorbell 1, Active 1`).  The raw
 words confirm RUN_IDVS retires without launching tiler work: there is no
 difference in the submitted instruction text, so the launch decision is
 made inside the firmware from state we cannot see from either side.
+
+## Firmware-side debug facilities: what they can't show
+
+- `fw_traces` stays empty with `fw_trace_enable_mask = 0xffffffff`: the
+  production firmware is not instrumented for tracing.
+- `regs_history` (enabled during a held run) keeps only the last 512 of
+  the 31018 register accesses, with hashed register addresses, and the
+  always-running compositor dominates the window - it cannot isolate our
+  context's accesses.
+- `mali_trace` (kbase KTrace) captured around our run contains only
+  scheduler/sync events, no TILER/IDVS/OOM/FAULT events for our CSG.
+
+So the firmware's decision to retire RUN_IDVS without launching tiler
+work is not observable from the kernel side either.
