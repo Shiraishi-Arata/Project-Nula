@@ -903,9 +903,15 @@ fn rendertest() -> io::Result<()> {
     let err = |e: String| io::Error::new(io::ErrorKind::Other, e);
 
     // Zone setup must precede any allocation.
-    let _ = dev.mem_exec_init((4u64 << 30) / ps as u64);
-    dev.mem_jit_init((128u64 << 30) / ps as u64)?;
-    let (heap_ctx, first_chunk) = dev.tiler_heap_init(1024 * 1024, 4, 32)?;
+    if std::env::var("NULA_NO_ZONES").is_err() {
+        let _ = dev.mem_exec_init((4u64 << 30) / ps as u64);
+        dev.mem_jit_init((128u64 << 30) / ps as u64)?;
+    }
+    let (heap_ctx, first_chunk) = if std::env::var("NULA_NO_HEAP").is_ok() {
+        (0u64, 0u64)
+    } else {
+        dev.tiler_heap_init(1024 * 1024, 4, 32)?
+    };
     println!("tiler heap: ctx 0x{heap_ctx:x} first chunk 0x{first_chunk:x}");
 
     let (w, h) = (256u32, 256u32);
@@ -935,7 +941,12 @@ fn rendertest() -> io::Result<()> {
     println!("FBD: va 0x{fbd_va:x}");
 
     // Executable shader: minimal BLEND program writing red.
-    let (sh_ptr, sh_va) = alloc_exec(&dev, ps)?;
+    let (sh_ptr, sh_va) = if std::env::var("NULA_NO_SHADER").is_ok() {
+        let (p, v) = dev.alloc_map(ps)?;
+        (p, v)
+    } else {
+        alloc_exec(&dev, ps)?
+    };
     unsafe {
         std::ptr::write_bytes(sh_ptr, 0, ps);
         for (i, w) in frag::MINIMAL_BLEND_SHADER.iter().enumerate() {
@@ -979,7 +990,7 @@ fn rendertest() -> io::Result<()> {
         tiler_mask: 1,
         fragment_mask: !0u64,
         compute_mask: !0u64,
-        cs_min: 3,
+        cs_min: 1,
         priority: 0,
         tiler_max: 1,
         fragment_max: 64,
@@ -1024,7 +1035,7 @@ fn rendertest() -> io::Result<()> {
     // The reference group binds all three CS (VT, FRAG, COMPUTE); the heap is
     // group-scoped, so bind the other two queues too.
     let mut extra_queues: Vec<(*mut u8, u64, *mut u8)> = Vec::new();
-    for csi in [1u8, 2u8] {
+    for csi in [] as [u8; 0] {
         let (r_ptr, r_va) = dev.alloc_map(ring_size)?;
         unsafe { std::ptr::write_bytes(r_ptr, 0, ring_size) };
         let mut reg = CsQueueRegister {
@@ -1058,7 +1069,14 @@ fn rendertest() -> io::Result<()> {
         extra_queues.push((r_ptr, r_va, ui));
     }
 
-    let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+    // Cached BO: the CS sync does an atomic add, and an atomic on
+    // system-uncached memory is exactly the access class the GPU has been
+    // faulting on.
+    let (done_ptr, done_va) = dev.alloc_map(ps)?;
+    // Separate sync object array for the subqueue context: the firmware owns
+    // these values, the completion sync above must not share them.
+    let (sync_ptr, sync_va) = dev.alloc_map(ps)?;
+    unsafe { std::ptr::write_bytes(sync_ptr, 0, ps) };
 
     let req = g
         .pack(
@@ -1119,17 +1137,21 @@ fn rendertest() -> io::Result<()> {
         //   24 render.desc_ringbuf    { syncobj, ptr, pos, pad }
         //   48 render.tiler_heap
         //   56 render.geom_buf       (address | size >> 12)
-        (ctx_ptr as *mut u64).write_unaligned(done_va);
-        (ctx_ptr.add(24) as *mut u64).write_unaligned(done_va + 192);
+        (ctx_ptr as *mut u64).write_unaligned(sync_va);
+        (ctx_ptr.add(24) as *mut u64).write_unaligned(sync_va + 192);
         (ctx_ptr.add(32) as *mut u64).write_unaligned(tdesc_va);
         (ctx_ptr.add(40) as *mut u32).write_unaligned(0);
         (ctx_ptr.add(48) as *mut u64).write_unaligned(hdesc_va);
         (ctx_ptr.add(56) as *mut u64).write_unaligned(geom_va | ((64 * 1024) >> 12));
         // The reference driver starts every sync object at 1.
-        (done_ptr.add(192) as *mut u64).write_unaligned(1);
+        // The firmware waits on these sync values at group start; the
+        // reference driver initialises every sync object to 1.
+        for i in 0..32 {
+            (sync_ptr as *mut u64).add(i).write_unaligned(1);
+        }
         cache_clean(ctx_ptr, 64);
         cache_clean(hdesc_ptr, 64);
-        cache_clean(done_ptr.add(192), 8);
+        cache_clean(sync_ptr.add(192), 8);
     }
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
 
@@ -1155,15 +1177,14 @@ fn rendertest() -> io::Result<()> {
     println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
-    ipush(&mut init_stream, move48(90, ctx_va));
-    ipush(&mut init_stream, move48(0, 1));
-    // SPD_2 with a real Shader Program descriptor.
-    ipush(&mut init_stream, move48(20, spd_va));
-    ipush(&mut init_stream, move32(21, 0));
+    // Sync FIRST: distinguishes "sync waits for preceding async work" from
+    // "a sync in a second ring entry never runs".
     ipush(&mut init_stream, move48(8, done_va));
     ipush(&mut init_stream, move32(9, 0));
     ipush(&mut init_stream, move32(10, 1));
     ipush(&mut init_stream, sync_add32(0, 10, 8));
+    ipush(&mut init_stream, move48(90, ctx_va));
+    ipush(&mut init_stream, move48(0, 1));
     let init_len = init_stream.len() as u64;
     unsafe {
         std::ptr::copy_nonoverlapping(init_stream.as_ptr(), ring_ptr, init_stream.len());
@@ -1182,6 +1203,9 @@ fn rendertest() -> io::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     println!("init stream {init_len} bytes, sync={init_done}");
+    if std::env::var("NULA_ONE_QUEUE_ONLY").is_ok() {
+        return Ok(());
+    }
     unsafe {
         (done_ptr as *mut u32).write_volatile(0);
         cache_clean(done_ptr, 4);
