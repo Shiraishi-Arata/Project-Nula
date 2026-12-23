@@ -312,3 +312,35 @@ address from FAU, staging registers from FAU) never reaches its buffer,
 with or without a 1 s delay.  Also fixed here: the tiler-context bind was
 `MOVE48 r40 = addr` followed by `MOVE32 r41 = 0`, zeroing the upper half
 of the 64-bit address.
+
+## IDVS engages but never produces tiler output
+
+Following the TSD lead: PanVK always binds a `Local Storage` descriptor
+at `TSD_0` (IDVS SR24).  Without it our `RUN_IDVS` entry retires
+immediately; with it the entry stalls right after RUN (`done=0`,
+`extract=272/352`) in some runs, and completes in others (`352/352`),
+with subqueue-context `last_error = 0` either way.  Adding the
+`HEAP_OPERATION Vertex/Tiler Started`, the index buffer (Buffer
+descriptor at SR54, `INDEX_BUFFER_SIZE` 6) and INDEX/INSTANCE counts
+makes the entry complete again (`472/472`) - but the vertex shader still
+leaves no trace: canary stores from the VS (global access, message slot
+0 and 2, absolute FAU address and LEA_BUF address) never reach the
+buffer, and the polygon list stays zero.
+
+## PanVK's kbase ioctl set vs Nula's
+
+Captured with `ioctldump` on a working `vulkaninfo` run (PanVK) and on
+`nula rendertest`:
+
+- Both do: version check (52), SET_FLAGS (1), MEM_EXEC_INIT (38),
+  MEM_JIT_INIT (14), CS_GET_GLB_IFACE (51), CS_TILER_HEAP_INIT (48),
+  CS_QUEUE_GROUP_CREATE (58), CS_QUEUE_REGISTER (36), CS_QUEUE_BIND (39),
+  CS_QUEUE_KICK (37), CS_QUEUE_TERMINATE (41), CS_TILER_HEAP_TERM (49),
+  CS_QUEUE_GROUP_TERMINATE (43).
+- PanVK additionally uses MEM_ALLOC_EX (59) instead of MEM_ALLOC (5),
+  and MEM_SYNC (15) for cache maintenance (we do CPU cache ops).
+- The kernel negotiates the queue-group-create layout: PanVK's request
+  was 112 bytes, ours 40; both are accepted (kbase compat layouts).
+
+So the missing tiler launch is not a missing kbase ioctl - the device
+setup is equivalent.

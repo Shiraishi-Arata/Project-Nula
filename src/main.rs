@@ -1526,11 +1526,33 @@ fn rendertest() -> io::Result<()> {
             )
             .map_err(err)?;
         let (_tsd_ptr, tsd_va) = write_words(&dev, &tsd_words)?;
+        // Index buffer: three u16 indices 0,1,2, described by a Buffer
+        // descriptor bound at IDVS SR54; INDEX_COUNT/INSTANCE_COUNT open the
+        // draw.  Without these the minimal entry draws zero vertices and the
+        // vertex shader is never invoked.
+        let (idx_ptr, idx_va) = dev.alloc_map(ps)?;
+        unsafe {
+            std::ptr::write_bytes(idx_ptr, 0, ps);
+            for (i, v) in [0u16, 1, 2].iter().enumerate() {
+                (idx_ptr as *mut u16).add(i).write_unaligned(*v);
+            }
+            cache_clean(idx_ptr, 8);
+        }
+        let idx_desc =
+            frag::build_buffer_descriptor(&g, idx_va, 6).map_err(err)?;
+        let (_idx_desc_ptr, idx_desc_va) = write_words(&dev, &idx_desc)?;
         let mut s: Vec<u8> = Vec::new();
         for ins in [
             move48(0, srt_va),
             move48(24, tsd_va),
             move48(40, tiler_va),
+            move48(54, idx_desc_va),
+            move32(39, 6),
+            move32(33, 3),
+            move32(34, 1),
+            move32(35, 0),
+            move32(36, 0),
+            move32(37, 0),
             move48(66, heap_ctx),
         ] {
             s.extend_from_slice(&ins);
@@ -1542,6 +1564,21 @@ fn rendertest() -> io::Result<()> {
             .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(66))])
             .map_err(err)?;
         for word in &heap_set_min {
+            s.extend_from_slice(&word.to_le_bytes());
+        }
+        // Open the tiler heap before RUN: IDVS mallocs position/varying
+        // storage from it and waits forever if the heap was never started.
+        let heap_vt = g
+            .pack(
+                "CS HEAP_OPERATION",
+                &[
+                    ("Wait Mask", genxml::Value::Num(0)),
+                    ("Operation", genxml::Value::Name("Vertex/Tiler Started")),
+                    ("Signal slot", genxml::Value::Num(0)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &heap_vt {
             s.extend_from_slice(&word.to_le_bytes());
         }
         s.extend_from_slice(&move48(66, dcd_va));
