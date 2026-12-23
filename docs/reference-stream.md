@@ -269,3 +269,9 @@ It is not subqueue-context data: the reference context bytes at 0x40..0x68
 are zero (read from the sway dump), and only 0x70 holds {1, 0x1000000}, which
 Nula already writes.  Copying the template into ctx+0x40 would diverge from
 the reference, so it is not done.
+
+Forced capture of the descriptor ring at 0x5fffe19000 (the pointer seen in
+the sway context) from a glmark client returns 512 KiB that gzip to 543
+bytes - entirely zero.  The ring address is per-process, so the sway value
+does not identify another process ring; each process context must be
+read for its own desc_ringbuf.ptr before capturing.
