@@ -596,6 +596,15 @@ fn sync_wait32(cond: u8, data_reg: u8, addr_reg: u8) -> [u8; 16] {
 
 const COND_GEQUAL: u8 = 5;
 
+/// SYNC_WAIT64: block the stream until the value at the address register
+/// satisfies the condition against the data register.
+fn sync_wait64(cond: u8, data_reg: u8, addr_reg: u8) -> [u8; 16] {
+    instr(((cond as u64) << 28)
+        | ((data_reg as u64) << 32)
+        | ((addr_reg as u64) << 40)
+        | (53 << 56))
+}
+
 /// Submit a stream that waits on a CPU-written value, then writes a second one.
 fn waittest() -> io::Result<()> {
     let dev = handshake()?;
@@ -1630,6 +1639,11 @@ fn rendertest() -> io::Result<()> {
     let frag_output = unsafe { frag_user_io.add(2 * ps) };
     let mut frag_stream: Vec<u8> = Vec::new();
     let mut fpush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+    // VT/FRAG handshake: wait until the VT loop has published at least one
+    // sync increment in the shared sync array.
+    fpush(&mut frag_stream, move48(8, sync_va));
+    fpush(&mut frag_stream, move32(10, 1));
+    fpush(&mut frag_stream, sync_wait64(COND_GEQUAL, 10, 8));
     let frag_req = g
         .pack(
             "CS REQ_RESOURCE",
@@ -1729,6 +1743,9 @@ fn rendertest() -> io::Result<()> {
     unsafe { cache_invalidate(tdesc_ptr, 64) };
     let tdesc = unsafe { slice::from_raw_parts(tdesc_ptr, 64) };
     println!("desc ring first 64 bytes: {:02x?}", tdesc);
+    unsafe { cache_invalidate(sync_ptr, 64) };
+    let sync_words = unsafe { slice::from_raw_parts(sync_ptr as *const u32, 8) };
+    println!("sync array head: {:08x?}", sync_words);
     // The CS output page carries the firmware's own status words.
     let out_page = unsafe { slice::from_raw_parts(output, ps) };
     let mut status = Vec::new();
