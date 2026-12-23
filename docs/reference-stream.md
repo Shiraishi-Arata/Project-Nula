@@ -602,3 +602,12 @@ made inside the firmware from state we cannot see from either side.
 
 So the firmware's decision to retire RUN_IDVS without launching tiler
 work is not observable from the kernel side either.
+
+## 112-byte queue-group-create layout
+
+Creating the group with the 112-byte layout PanVK negotiates (same input
+prefix, zero reserved space) is accepted and behaves identically: the
+VT entry completes (472/472), no canary store lands, and the polygon
+list stays zero.  A debugfs snapshot one second after launch already
+shows the group idle (`CSG NR -1, Run State 4, insert == extract`), so
+the brief active window cannot be captured this way either.

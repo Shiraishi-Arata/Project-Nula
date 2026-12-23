@@ -1190,20 +1190,39 @@ fn rendertest() -> io::Result<()> {
     let ring_size = 64 * 1024;
     let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
     unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
-    let mut group = CsGroupCreate {
-        tiler_mask: 1,
-        fragment_mask: !0u64,
-        compute_mask: !0u64,
-        cs_min: 3,
-        priority: 0,
-        tiler_max: 1,
-        fragment_max: 64,
-        compute_max: 64,
-        csi_handlers: 1, /* BASE_CSF_TILER_OOM_EXCEPTION_FLAG */
-        ..Default::default()
+    let group_handle = if std::env::var("NULA_GROUP_112").is_ok() {
+        // PanVK negotiates the 112-byte queue-group-create layout on this
+        // kernel; the input prefix is identical.
+        let mut group = CsGroupCreate112 {
+            tiler_mask: 1,
+            fragment_mask: !0u64,
+            compute_mask: !0u64,
+            cs_min: 3,
+            priority: 0,
+            tiler_max: 1,
+            fragment_max: 64,
+            compute_max: 64,
+            csi_handlers: 1, /* BASE_CSF_TILER_OOM_EXCEPTION_FLAG */
+            ..Default::default()
+        };
+        dev.ioctl(CS_GROUP_CREATE_112, &mut group)?;
+        (group.tiler_mask & 0xff) as u8
+    } else {
+        let mut group = CsGroupCreate {
+            tiler_mask: 1,
+            fragment_mask: !0u64,
+            compute_mask: !0u64,
+            cs_min: 3,
+            priority: 0,
+            tiler_max: 1,
+            fragment_max: 64,
+            compute_max: 64,
+            csi_handlers: 1, /* BASE_CSF_TILER_OOM_EXCEPTION_FLAG */
+            ..Default::default()
+        };
+        dev.ioctl(CS_GROUP_CREATE, &mut group)?;
+        (group.tiler_mask & 0xff) as u8
     };
-    dev.ioctl(CS_GROUP_CREATE, &mut group)?;
-    let group_handle = (group.tiler_mask & 0xff) as u8;
     let mut reg = CsQueueRegister {
         buffer_gpu_addr: ring_va,
         buffer_size: ring_size as u32,

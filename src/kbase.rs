@@ -204,6 +204,26 @@ pub struct CsGroupCreate {
     pub dvs_buf: u64,
 }
 
+/// Queue-group create, newer uAPI layout (112 bytes): the same input
+/// prefix followed by reserved space.  PanVK negotiates this size on the
+/// same kernel; extra bytes are zero.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct CsGroupCreate112 {
+    pub tiler_mask: u64,
+    pub fragment_mask: u64,
+    pub compute_mask: u64,
+    pub cs_min: u8,
+    pub priority: u8,
+    pub tiler_max: u8,
+    pub fragment_max: u8,
+    pub compute_max: u8,
+    pub csi_handlers: u8,
+    pub padding: [u8; 2],
+    pub dvs_buf: u64,
+    pub reserved: [u64; 9],
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct CsGroupCreateOut {
@@ -279,6 +299,8 @@ pub const CS_QUEUE_KICK: u64 = iow::<CsQueueKick>(KBASE_IOCTL_TYPE, 37);
 pub const CS_QUEUE_BIND: u64 = iowr::<CsQueueBind>(KBASE_IOCTL_TYPE, 39);
 pub const CS_QUEUE_TERMINATE: u64 = iow::<CsQueueTerminate>(KBASE_IOCTL_TYPE, 41);
 pub const CS_GROUP_CREATE: u64 = iowr::<CsGroupCreate>(KBASE_IOCTL_TYPE, 58);
+pub const CS_GROUP_CREATE_112: u64 =
+    iowr::<CsGroupCreate112>(KBASE_IOCTL_TYPE, 58);
 pub const CS_GROUP_TERMINATE: u64 = iow::<CsGroupTerminate>(KBASE_IOCTL_TYPE, 43);
 
 impl Device {
