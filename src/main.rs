@@ -1435,6 +1435,8 @@ fn rendertest() -> io::Result<()> {
                 ("Type", genxml::Value::Name("Shader")),
                 ("Stage", genxml::Value::Name("Vertex")),
                 ("Register allocation", genxml::Value::Name("32 Per Thread")),
+                // PanVK's live position SPD has warp limit Half (w0 0x80000138).
+                ("Vertex warp limit", genxml::Value::Name("Half")),
                 ("Preload.R48-R63", genxml::Value::Num(0x3800)),
                 ("Binary", genxml::Value::Num(vs_va)),
             ],
@@ -1524,8 +1526,9 @@ fn rendertest() -> io::Result<()> {
             .pack_with_zero_defaults(
                 "Local Storage",
                 &[
-                    // Stored as log2(1) = 0, the no-workgroup-memory encoding.
-                    ("WLS Instances", genxml::Value::Num(1)),
+                    // Semantic 0x80000000 is stored as log2 -> 31, the
+                    // no-workgroup-memory encoding PanVK's live TSD has.
+                    ("WLS Instances", genxml::Value::Num(0x8000_0000)),
                     ("TLS Address Mode", genxml::Value::Name("Packed")),
                 ],
             )

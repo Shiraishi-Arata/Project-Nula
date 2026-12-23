@@ -276,6 +276,19 @@ mod tests {
     }
 
     #[test]
+    fn tiler_hierarchy_mask_matches_panvk() {
+        // G610 has 7 tiler levels and 16x16 tiles; the 1 MiB heap leaves
+        // 1 MiB - 64 bytes of bin budget.  The live PanVK tiler context at
+        // 800x600 has mask 0xfe, and 256x256 selects the same mask.
+        let budget = (1024 * 1024) - 64;
+        assert_eq!(select_tiler_hierarchy_mask(800, 600, 7, 256, budget), 0xfe);
+        assert_eq!(select_tiler_hierarchy_mask(256, 256, 7, 256, budget), 0xfe);
+        // The bins fit easily in the chunk: OOM is not expected for either.
+        assert_eq!(bins_pointer_size(256, 256, 256, 0xfe), 704);
+        assert!(bins_pointer_size(800, 600, 256, 0xfe) < budget);
+    }
+
+    #[test]
     fn tiler_context_layout() {
         let g = GenXml::load();
         let words = build_tiler_context(&g, 0x1000, 256, 256, 0x6000_0000, 0x2000).unwrap();
@@ -312,4 +325,73 @@ mod tests {
         // Write Enable is word 1 bit 0.
         assert_eq!(rt_words[1] & 1, 1);
     }
+}
+
+/// Number of tiler bin hierarchy levels (Mesa PAN_BIN_LEVEL_COUNT).
+pub const PAN_BIN_LEVEL_COUNT: usize = 12;
+
+/// Size in bytes of the tiler's bin pointer arrays for a hierarchy mask
+/// (v10: 8-byte pointers).  Mirrors pan_calc_bins_pointer_size().
+pub fn bins_pointer_size(
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    hierarchy_mask: u32,
+) -> u32 {
+    let _ = tile_size;
+    let mut bins_x = [0u32; PAN_BIN_LEVEL_COUNT];
+    let mut bins_y = [0u32; PAN_BIN_LEVEL_COUNT];
+    let mut bins = [0u32; PAN_BIN_LEVEL_COUNT];
+    bins_x[0] = width.div_ceil(16);
+    bins_y[0] = height.div_ceil(16);
+    bins[0] = bins_x[0] * bins_y[0];
+    for i in 1..PAN_BIN_LEVEL_COUNT {
+        bins_x[i] = bins_x[i - 1].div_ceil(2);
+        bins_y[i] = bins_y[i - 1].div_ceil(2);
+        bins[i] = bins_x[i] * bins_y[i];
+    }
+    let mut enabled = 0u32;
+    for (i, b) in bins.iter().enumerate() {
+        if hierarchy_mask & (1 << i) != 0 {
+            enabled += b;
+        }
+    }
+    enabled.div_ceil(8) * 8 * 8
+}
+
+/// Mirror of pan_select_tiler_hierarchy_mask() for v10 (no v12 shortcut).
+pub fn select_tiler_hierarchy_mask(
+    width: u32,
+    height: u32,
+    max_levels: u32,
+    tile_size: u32,
+    mem_budget: u32,
+) -> u32 {
+    let max_fb_wh = width.max(height);
+    let last_hierarchy_bit = 32 - max_fb_wh.div_ceil(16).leading_zeros();
+    let mut max_levels = max_levels;
+    let mut hierarchy_mask;
+    if max_levels < 8 {
+        let default_mask = [0u32, 0x80, 0x82, 0xa2, 0xaa, 0xea, 0xee, 0xfe];
+        hierarchy_mask = default_mask[max_levels as usize];
+        max_levels = 8;
+    } else {
+        hierarchy_mask = (1u32 << max_levels) - 1;
+    }
+    if last_hierarchy_bit > max_levels {
+        hierarchy_mask <<= last_hierarchy_bit - max_levels;
+    }
+    let mut disable = 0u32;
+    while tile_size > (16 * 16) << (disable * 2) {
+        disable += 1;
+    }
+    hierarchy_mask &= !((1u32 << disable) - 1);
+    while disable < PAN_BIN_LEVEL_COUNT as u32 {
+        if bins_pointer_size(width, height, tile_size, hierarchy_mask) < mem_budget {
+            break;
+        }
+        disable += 1;
+        hierarchy_mask &= !((1u32 << disable) - 1);
+    }
+    hierarchy_mask
 }

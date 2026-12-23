@@ -481,3 +481,23 @@ Position SPD at `0x5ffffe9c40`: `80000138 00003800 00001700 00008000`
 0x3800, binary `0x800000001700`).  TSD_0 at `0x5ffe1703c0` is
 `00000000 0000001f ...` (TLS size 0, base 0, WLS instances 0x1f, address
 mode Flat) - like Nula's, essentially empty.
+
+## Tiler hierarchy mask and OOM for the 256x256 target
+
+Mirroring `pan_select_tiler_hierarchy_mask()` (v10, G610: 7 levels,
+16x16 tiles, 1 MiB heap chunk) gives mask `0xfe` for both 800x600 and
+256x256, and the bin pointer arrays are only 704 bytes for 256x256
+(5312 for 800x600) against a 1 MiB - 64 bin budget.  So the mask Nula
+uses is correct for its target and a tiler OOM is not plausible at this
+size - a real OOM handler is not the missing piece.
+
+Matching two more fields against PanVK's live descriptors (position SPD
+warp limit Half, TSD WLS instances 31 = no workgroup memory) also changes
+nothing: with TSD bound and a full draw (index buffer, counts), the
+minimal RUN_IDVS entry completes 472/472 but the VS stores still never
+land and the polygon list stays zero.
+
+The remaining structural difference is SRT_0 entry 0: PanVK points it at
+a driver set of attribute/buffer descriptors (Resource with
+contains_descriptors=1), while Nula points it directly at a raw buffer.
+IDVS may always read the driver set before scheduling the vertex shader.
