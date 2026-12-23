@@ -89,6 +89,8 @@ struct nula_device {
    /* Compute submission state: one queue group, ring and sync buffer. */
    uint64_t ring_gpu, sync_gpu, ctx_gpu;
    void *ring_host, *sync_host, *ctx_host, *user_io;
+   uint64_t shader_gpu, canary_gpu, spd_gpu, fau_gpu, tsd_gpu;
+   void *shader_host, *canary_host, *spd_host, *fau_host, *tsd_host;
    uint32_t group_handle;
    int submission_ready;
 };
@@ -174,20 +176,54 @@ cache_invalidate(void *ptr, size_t len)
 
 /* Allocate SAME_VA memory through kbase.  Returns 0 on success. */
 static int
-kbase_alloc_buf(int fd, size_t size, uint64_t *gpu, void **host)
+kbase_alloc_buf_flags(int fd, size_t size, uint64_t flags, uint64_t *gpu,
+                      void **host)
 {
    size = (size + 4095) & ~(size_t)4095;
    struct kbase_mem_alloc req = {
       .va_pages = size / 4096,
       .commit_pages = size / 4096,
-      .flags = 0xf,
+      .flags = flags,
    };
    if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 5, struct kbase_mem_alloc), &req))
       return -1;
+   /* The ioctl cookie is only the mmap offset; with SAME_VA the CPU
+    * mapping address is the GPU VA. */
+   void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                   (off_t)req.commit_pages);
+   if (ptr == MAP_FAILED)
+      return -1;
+   *host = ptr;
+   *gpu = (uint64_t)(uintptr_t)ptr;
+   return 0;
+}
+
+static int
+kbase_alloc_buf(int fd, size_t size, uint64_t *gpu, void **host)
+{
+   return kbase_alloc_buf_flags(fd, size, 0xf, gpu, host);
+}
+
+/* Executable memory (mirrors alloc_exec in kbase.rs): flags CPU_RD/CPU_WR/
+ * GPU_RD/GPU_EX, and the GPU VA is the ioctl cookie, not the CPU mapping. */
+static int
+kbase_alloc_exec(int fd, size_t size, uint64_t *gpu, void **host)
+{
+   size = (size + 4095) & ~(size_t)4095;
+   struct kbase_mem_alloc req = {
+      .va_pages = size / 4096,
+      .commit_pages = size / 4096,
+      .flags = 0x1 | 0x2 | 0x4 | 0x10,
+   };
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 5, struct kbase_mem_alloc), &req))
+      return -1;
+   void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                   (off_t)req.commit_pages);
+   if (ptr == MAP_FAILED)
+      return -1;
+   *host = ptr;
    *gpu = req.commit_pages;
-   *host = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-                (off_t)*gpu);
-   return *host == MAP_FAILED ? -1 : 0;
+   return 0;
 }
 
 /* The loader owns the memory behind dispatchable handles (it writes its
@@ -398,8 +434,10 @@ kbase_setup_submission(struct nula_device *dev)
       return;
    if (kbase_alloc_buf(fd, 64 * 1024, &dev->ring_gpu, &dev->ring_host) ||
        kbase_alloc_buf(fd, 4096, &dev->sync_gpu, &dev->sync_host) ||
-       kbase_alloc_buf(fd, 4096, &dev->ctx_gpu, &dev->ctx_host))
+       kbase_alloc_buf(fd, 4096, &dev->ctx_gpu, &dev->ctx_host)) {
+      fprintf(stderr, "nula-icd: setup failed: ring alloc\n");
       return;
+   }
    memset(dev->sync_host, 0, 4096);
    memset(dev->ctx_host, 0, 4096);
    *(uint64_t *)((char *)dev->ctx_host + 0) = dev->sync_gpu;
@@ -414,8 +452,10 @@ kbase_setup_submission(struct nula_device *dev)
       uint8_t csi_handlers, padding[2];
       uint64_t reserved;
    } gc = {1, ~0ull, ~0ull, 3, 0, 1, 64, 64, 1, {0, 0}, 0};
-   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 58, __typeof__(gc)), &gc))
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 58, __typeof__(gc)), &gc)) {
+      fprintf(stderr, "nula-icd: setup failed: group create\n");
       return;
+   }
    dev->group_handle = gc.tiler_mask & 0xff; /* output overlays word 0 */
 
    struct {
@@ -423,20 +463,76 @@ kbase_setup_submission(struct nula_device *dev)
       uint32_t size;
       uint32_t priority;
    } reg = {dev->ring_gpu, 64 * 1024, 0};
-   if (ioctl(fd, _IOW(KBASE_IOCTL_TYPE, 36, __typeof__(reg)), &reg))
+   if (ioctl(fd, _IOW(KBASE_IOCTL_TYPE, 36, __typeof__(reg)), &reg)) {
+      fprintf(stderr, "nula-icd: setup failed: queue register (addr 0x%llx: %s)\n",
+              (unsigned long long)reg.addr, strerror(errno));
       return;
+   }
 
    struct {
       uint64_t addr;
       uint8_t group, csi, padding[6];
    } bind = {dev->ring_gpu, (uint8_t)dev->group_handle, 2, {0}};
-   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 39, __typeof__(bind)), &bind))
+   if (ioctl(fd, _IOWR(KBASE_IOCTL_TYPE, 39, __typeof__(bind)), &bind)) {
+      fprintf(stderr, "nula-icd: setup failed: queue bind\n");
       return;
+   }
    dev->user_io = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                       fd, (off_t)bind.addr);
-   if (dev->user_io == MAP_FAILED)
+   if (dev->user_io == MAP_FAILED) {
+      fprintf(stderr, "nula-icd: setup failed: user io mmap\n");
       return;
+   }
+
+   /* Minimal compute shader writing a canary through the FAU address:
+    *   mov r0, u0 ; mov r1, u1 ; mov r6, u2
+    *   store.i32.slot0.end @r6, r0:r1, offset 0
+    * Assembled with the Valhall ISA description (same words our
+    * disassembler decodes). */
+   static const uint64_t cs_code[] = {
+      0x0091c00000000080, 0x0091c10000000082,
+      0x0091c60000000084, 0x7861460218000040,
+   };
+   if (kbase_alloc_exec(fd, 4096, &dev->shader_gpu, &dev->shader_host)) {
+      fprintf(stderr, "nula-icd: setup failed: shader alloc\n");
+      return;
+   }
+   if (kbase_alloc_buf(fd, 4096, &dev->canary_gpu, &dev->canary_host) ||
+       kbase_alloc_buf(fd, 256, &dev->spd_gpu, &dev->spd_host) ||
+       kbase_alloc_buf(fd, 256, &dev->fau_gpu, &dev->fau_host) ||
+       kbase_alloc_buf(fd, 256, &dev->tsd_gpu, &dev->tsd_host)) {
+      fprintf(stderr, "nula-icd: setup failed: desc alloc\n");
+      return;
+   }
+   memcpy(dev->shader_host, cs_code, sizeof(cs_code));
+   cache_clean(dev->shader_host, sizeof(cs_code));
+   memset(dev->canary_host, 0xaa, 4096);
+   *(uint32_t *)dev->canary_host = 0xaaaaaaaa;
+   cache_clean(dev->canary_host, 4096);
+   uint64_t *spd = dev->spd_host;
+   memset(spd, 0, 256);
+   spd[0] = 8u | (1u << 4) | (2u << 30); /* Shader, stage Compute, 32/thread */
+   spd[1] = 0;
+   spd[2] = dev->shader_gpu & 0xffffffff;
+   spd[3] = dev->shader_gpu >> 32;
+   cache_clean(dev->spd_host, 256);
+   uint32_t *fau = dev->fau_host;
+   memset(fau, 0, 256);
+   fau[0] = dev->canary_gpu & 0xffffffff; /* u0 low */
+   fau[2] = dev->canary_gpu >> 32;        /* u1 low */
+   fau[4] = 0xcafe1234;                   /* u2 marker */
+   cache_clean(dev->fau_host, 256);
+   /* Local storage descriptor (TSD_0): no TLS, no workgroup memory,
+    * packed addressing - the shape PanVK and hw_runner use. */
+   uint32_t *tsd = dev->tsd_host;
+   memset(tsd, 0, 256);
+   tsd[1] = 31;       /* WLS instances: no workgroup memory */
+   tsd[3] = 1u << 28;  /* TLS address mode: packed */
+   cache_clean(dev->tsd_host, 256);
    dev->submission_ready = 1;
+   fprintf(stderr, "nula-icd: submission ready (shader 0x%llx canary 0x%llx)\n",
+           (unsigned long long)dev->shader_gpu,
+           (unsigned long long)dev->canary_gpu);
 }
 
 static int
@@ -447,6 +543,9 @@ nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
    uint64_t *w = dev->ring_host;
    unsigned n = 0;
    w[n++] = (1ull << 56) | (90ull << 48) | dev->ctx_gpu;   /* MOVE48 r90 */
+   w[n++] = (1ull << 56) | (8ull << 48) | dev->fau_gpu;    /* MOVE48 r8 FAU_0 */
+   w[n++] = (1ull << 56) | (24ull << 48) | dev->tsd_gpu;   /* MOVE48 r24 TSD_0 */
+   w[n++] = (1ull << 56) | (16ull << 48) | dev->spd_gpu;   /* MOVE48 r16 SPD_0 */
    w[n++] = (34ull << 56) | 1ull;                          /* REQ_RESOURCE compute */
    w[n++] = (4ull << 56);                                  /* RUN_COMPUTE */
    w[n++] = (1ull << 56) | (8ull << 48) | dev->sync_gpu;    /* MOVE48 r8 */
@@ -467,8 +566,12 @@ nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
    volatile uint64_t *sync = (volatile uint64_t *)dev->sync_host;
    for (int i = 0; i < 500; i++) {
       cache_invalidate(dev->sync_host, 8);
-      if (*sync >= 1)
+      if (*sync >= 1) {
+         cache_invalidate(dev->canary_host, 4);
+         fprintf(stderr, "nula-icd: canary 0x%08x\n",
+                 *(volatile uint32_t *)dev->canary_host);
          return 0;
+      }
       usleep(10000);
    }
    return -1;
