@@ -367,6 +367,27 @@ fn synctest() -> io::Result<()> {
     let ring_size = 64 * 1024;
     let (ring_ptr, ring_va) = dev.alloc_map(ring_size)?;
     unsafe { std::ptr::write_bytes(ring_ptr, 0, ring_size) };
+    // Extra live BOs, to test whether the number of allocations matters.
+    let mut _extra: Vec<(*mut u8, u64)> = Vec::new();
+    if let Ok(n) = std::env::var("NULA_S2_NALLOC") {
+        let n: usize = n.parse().unwrap_or(0);
+        for _ in 0..n {
+            let (p, v) = dev.alloc_map(ps)?;
+            unsafe { std::ptr::write_bytes(p, 0, ps) };
+            _extra.push((p, v));
+        }
+        println!("extra BOs: {}", _extra.len());
+    }
+    // Allocate the sync target *after* the ring, like rendertest does.
+    let (target_ptr, target_va) = if std::env::var("NULA_S2_LATE_TARGET").is_ok() {
+        let (p, v) = dev.alloc_map(ps)?;
+        unsafe { std::ptr::write_bytes(p, 0, ps) };
+        println!("late target BO 0x{v:x}");
+        (p, v)
+    } else {
+        (target_ptr, target_va)
+    };
+    let target = unsafe { slice::from_raw_parts_mut(target_ptr, ps) };
 
     let mut group = CsGroupCreate {
         tiler_mask: 1,
@@ -399,6 +420,17 @@ fn synctest() -> io::Result<()> {
     };
     dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
     let user_io_handle = bind.buffer_gpu_addr;
+
+    // Allocate the sync target AFTER the queue is bound (like rendertest).
+    let (target_ptr, target_va) = if std::env::var("NULA_S2_POST_BIND_TARGET").is_ok() {
+        let (p, v) = dev.alloc_map(ps)?;
+        unsafe { std::ptr::write_bytes(p, 0, ps) };
+        println!("post-bind target BO 0x{v:x}");
+        (p, v)
+    } else {
+        (target_ptr, target_va)
+    };
+    let target = unsafe { slice::from_raw_parts_mut(target_ptr, ps) };
 
     let user_io_size = CS_USER_IO_PAGES * ps;
     let user_io = unsafe {
@@ -1246,14 +1278,14 @@ fn rendertest() -> io::Result<()> {
     println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
-    // Sync FIRST: distinguishes "sync waits for preceding async work" from
-    // "a sync in a second ring entry never runs".
+    ipush(&mut init_stream, move48(90, ctx_va));
+    ipush(&mut init_stream, move48(0, 1));
+    // Sync LAST: in the reference stream the completion sync is always the
+    // final instruction of a ring entry.
     ipush(&mut init_stream, move48(8, done_va));
     ipush(&mut init_stream, move32(9, 0));
     ipush(&mut init_stream, move32(10, 1));
     ipush(&mut init_stream, sync_add32(0, 10, 8));
-    ipush(&mut init_stream, move48(90, ctx_va));
-    ipush(&mut init_stream, move48(0, 1));
     let init_len = init_stream.len() as u64;
     unsafe {
         std::ptr::copy_nonoverlapping(init_stream.as_ptr(), ring_ptr, init_stream.len());
