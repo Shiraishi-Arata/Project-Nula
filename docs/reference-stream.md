@@ -512,3 +512,33 @@ set page is untouched and the polygon list stays zero.  With the stream
 instructions, context layout, ioctl set, hierarchy mask, SPD and TSD all
 matching PanVK's live values, the remaining difference is not in any
 CPU-visible state we can construct.
+
+## Live PanVK tiler heap descriptor
+
+Force-dumped at `0x5ffff9b000` during a working glmark run (512 bytes):
+
+```
+w0 0x00000029   Type Buffer, Buffer type Tiler heap
+w1 0x00100000   Size 1 MiB
+w2:3 0x600df02000   Base
+w4:5 0x600df48b40   Bottom  (Base + 0x46b40)
+w6:7 0x600dfedf00   Top     (Base + 0xebf00)
+```
+
+PanVK's source writes {Base, Base + 64, Base + Size} at init, exactly
+what Nula writes; the live Bottom/Top have advanced because the tiler
+consumed and allocated chunks.  So the heap descriptor initialization is
+not a difference - and the live values prove the reference tiler ran.
+
+## kbase debugfs is readable on this device
+
+`/sys/kernel/debug/mali0/` is accessible as root (contrary to the earlier
+"kernel logs blocked" conclusion, which applied to dmesg/kmsg).  Files
+include `active_groups`, `csf_fault`, `regs_history`, `fw_traces`,
+`scheduler_state`, `gpu_memory` and per-context `ctx/<pid>_<id>/`
+directories.  `active_groups` prints, per bound queue, the CSG resources,
+insert/extract offsets, CMD_PTR, REQ_RESOURCE bits, scoreboard mask,
+blocked reason and the raw CS words at CMD_PTR - a kernel-side view of
+both PanVK's and Nula's live queues.  For a working PanVK VT queue it
+shows `REQ_RESOURCE [TILER]: 1 [IDVS]: 1`, `BLOCKED_REASON: UNBLOCKED`,
+and CALL entries into the code BO.
