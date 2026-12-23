@@ -297,3 +297,18 @@ glmark run are also all zero (every gzip <= 600 bytes).  So the descriptor
 ring at 0x5fffe19000 never holds CPU-visible entries, even at millisecond
 resolution - the entries are either cleared immediately by the firmware or
 written through a path that does not land in this CPU mapping.
+
+## The VT queue's completion sync never fires on its own
+
+Re-running the IDVS stream with the fragment queue disabled (`NULA_NO_FRAG`)
+shows `done=0` with `extract=840/640`: the firmware fetched the whole VT
+stream but the final `SYNC_ADD32` did not execute.  Every earlier `done=1`
+came from the fragment queue's own sync add, which masked this.  A minimal
+VT entry (vertex SRT, REQ_RESOURCE, HEAP_SET, tiler context, DCD,
+RUN_IDVS, sync - no reference waits or heap operations) does complete
+(`done=1 extract=336/336`), so RUN_IDVS itself retires, but the vertex
+shader still never executes: a global-address canary store (slot 0,
+address from FAU, staging registers from FAU) never reaches its buffer,
+with or without a 1 s delay.  Also fixed here: the tiler-context bind was
+`MOVE48 r40 = addr` followed by `MOVE32 r41 = 0`, zeroing the upper half
+of the 64-bit address.

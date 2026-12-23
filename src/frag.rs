@@ -156,6 +156,26 @@ pub fn build_buffer_descriptor(
     )
 }
 
+/// Build a Resource descriptor: one entry of a shader resource table
+/// (SRT).  Address is the 56-bit GPU VA of the resource, Size its length in
+/// bytes, and Contains descriptors marks an entry that points at a further
+/// descriptor array instead of raw data.  LEA_BUF indexes these entries.
+pub fn build_resource_descriptor(
+    g: &GenXml,
+    address: u64,
+    size: u64,
+    contains_descriptors: bool,
+) -> Result<Vec<u32>, String> {
+    g.pack_with_zero_defaults(
+        "Resource",
+        &[
+            ("Address", Value::Num(address)),
+            ("Contains descriptors", Value::Num(contains_descriptors as u64)),
+            ("Size", Value::Num(size)),
+        ],
+    )
+}
+
 /// Build an Attribute descriptor referencing a bound buffer.
 pub fn build_attribute_descriptor(
     g: &GenXml,
@@ -225,6 +245,18 @@ mod tests {
         assert_eq!(get("Type"), 9); // Descriptor Type::Buffer
         assert_eq!(get("Address"), 0x5fff000000);
         assert_eq!(get("Size"), 0x100000);
+    }
+
+    #[test]
+    fn resource_descriptor_roundtrip() {
+        let g = GenXml::load();
+        let words =
+            build_resource_descriptor(&g, 0x5fff000040, 0x1000, true).unwrap();
+        let fields = g.unpack("Resource", &words).unwrap();
+        let get = |name: &str| fields.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(get("Address"), 0x5fff000040);
+        assert_eq!(get("Size"), 0x1000);
+        assert_eq!(get("Contains descriptors"), 1);
     }
 
     #[test]

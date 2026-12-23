@@ -252,3 +252,22 @@ With the address path resolved, the only open question is where
 So no CPU-visible table contains index 13.  The buffer table is most
 likely in GPU-only memory (like 0x5ffee00000), which cannot be inspected
 from the process.
+
+## encoded_buffer_table_index = 13 resolved: hardware table 13 is NIR table 61
+
+`va_res_fold_table_idx()` in the compiler maps NIR resource table
+numbers to the 4-bit hardware field: tables 0..11 stay, 60..63 become
+12..15.  So the reference VS's `LEA_BUF_IMM ... encoded_buffer_table_index
+= 13` addresses **hardware table 13 = NIR table 61**.  Table 61 is the
+IDVS output buffer table: `pan_nir_lower_vs_outputs.c` builds the position
+store from `pan_res_handle(61, 0)` (varying buffer index 1 on v12+).
+That table is set up by the firmware from the IDVS context, not by the
+driver, which is why no CPU-visible SRT/FAU/Buffer descriptor ever
+contained index 13 - the earlier "GPU-only memory" reading was right
+about visibility but wrong about the owner.
+
+The SRT itself is an array of `Resource` descriptors (16 bytes:
+56-bit address, size, contains-descriptors bit).  `panvk` puts the
+driver set (attributes, buffers) at entry 0 and one entry per descriptor
+set after it; `LEA_BUF` with table 0 index N returns entry N's address
+plus the structure index.

@@ -1032,6 +1032,21 @@ fn rendertest() -> io::Result<()> {
     unsafe { std::ptr::write_bytes(rt_ptr, 0, rt_size) };
     println!("render target: va 0x{rt_va:x}");
 
+    // Position output buffer for the IDVS vertex shader, plus the vertex
+    // SRT (hardware table 0, bound at r0:r1) whose entry 0 points at it.
+    // Filled with a sentinel so a GPU store is unmistakable.
+    let (pos_ptr, pos_va) = dev.alloc_map(ps)?;
+    unsafe {
+        for i in 0..ps / 4 {
+            (pos_ptr as *mut u32).add(i).write_unaligned(0xaaaaaaaa);
+        }
+        cache_clean(pos_ptr, ps);
+    }
+    let srt_entry = frag::build_resource_descriptor(&g, pos_va, ps as u64, false)
+        .map_err(err)?;
+    let (srt_ptr, srt_va) = write_words(&dev, &srt_entry)?;
+    println!("position buffer 0x{pos_va:x}, vertex SRT 0x{srt_va:x} entry0 -> 0x{pos_va:x}");
+
     // Tiler context: polygon list, geometry buffer, heap.
     let pl_size = 512 * 1024;
     let (pl_ptr, pl_va) = dev.alloc_map(pl_size)?;
@@ -1072,7 +1087,18 @@ fn rendertest() -> io::Result<()> {
     println!("shader: va 0x{sh_va:x} BLEND.end target 0");
 
     // FAU page: blend descriptor at constant u9 (offset 9 * 8 bytes).
+    // u0..u3 are the position components the IDVS test shader stores first,
+    // u4 is a zero index for LEA_BUF, u5:u6 hold an absolute store address,
+    // u12..u15 are distinct markers for the second store.
     let mut fau = vec![0u32; 32];
+    fau[6] = 0x3f800000; // u3.w0 = 1.0 (position w)
+    let fau_addr = pos_va + 0x100;
+    fau[10] = fau_addr as u32;          // u5.w0
+    fau[12] = (fau_addr >> 32) as u32;  // u6.w0
+    fau[24] = 0x11111111; // u12
+    fau[26] = 0x22222222; // u13
+    fau[28] = 0x33333333; // u14
+    fau[30] = 0x44444444; // u15
     let blend = frag::build_blend(&g).map_err(err)?;
     fau[18..18 + blend.len()].copy_from_slice(&blend);
     let (fau_ptr, fau_va) = write_words(&dev, &fau)?;
@@ -1243,7 +1269,17 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     let run = if std::env::var("NULA_RUN_IDVS").is_ok() {
-        g.pack_with_zero_defaults("CS RUN_IDVS", &[]).map_err(err)?
+        // PanVK always sets these: IDVS allocates position/varying storage,
+        // reads the varying SPD from SPD_1 and the fragment SRT from SRT_2.
+        g.pack_with_zero_defaults(
+            "CS RUN_IDVS",
+            &[
+                ("Malloc enable", genxml::Value::Num(1)),
+                ("Varying SPD select", genxml::Value::Num(1)),
+                ("Fragment SRT select", genxml::Value::Num(1)),
+            ],
+        )
+        .map_err(err)?
     } else {
         g.pack(
             "CS RUN_FULLSCREEN",
@@ -1339,7 +1375,22 @@ fn rendertest() -> io::Result<()> {
         0x005e840440000d7b, 0x0091c60000000041, 0x0091c70000000042, 0x0091c80000000040,
         0x1091c900000000d0, 0x0091c00000000044, 0x0091c10000000045, 0x78614608b9000040,
     ];
+    // Position-emitting vertex shader for the IDVS bring-up, assembled by
+    // Mesa's own Valhall assembler (same ISA description).  It performs two
+    // stores so one run distinguishes "VS never ran" from "LEA_BUF failed":
+    //   lea_buf @r4:r5, u4(zero), table 0 index 0 -> our vertex SRT entry
+    //   store @r6:r9   (u0..u3 markers) to r0:r1 = u5:u6  (absolute FAU addr)
+    //   store @r10:r13 (u12..u15 markers) to r2:r3 = r4:r5 (LEA_BUF address)
+    const POS_VS: [u64; 16] = [
+        0x0091d40000000088, 0x005e840440000014, 0x0091c20000000044,
+        0x0091c30000000045, 0x0091c0000000008a, 0x0091c1000000008c,
+        0x0091c60000000080, 0x0091c70000000082, 0x0091c80000000084,
+        0x0091c90000000086, 0x0091ca0000000098, 0x0091cb000000009a,
+        0x0091cc000000009c, 0x0091cd000000009e, 0x0061460838000040,
+        0x78614a0838000042,
+    ];
     let use_ref_vs = std::env::var("NULA_REF_VS").is_ok();
+    let use_pos_vs = std::env::var("NULA_IDVS_VS").is_ok();
     let (vs_ptr, vs_va) = alloc_exec(&dev, ps)?;
     unsafe {
         std::ptr::write_bytes(vs_ptr, 0, ps);
@@ -1348,6 +1399,11 @@ fn rendertest() -> io::Result<()> {
                 (vs_ptr as *mut u64).add(i).write_unaligned(*w);
             }
             cache_clean(vs_ptr, ref_vs.len() * 8);
+        } else if use_pos_vs {
+            for (i, w) in POS_VS.iter().enumerate() {
+                (vs_ptr as *mut u64).add(i).write_unaligned(*w);
+            }
+            cache_clean(vs_ptr, POS_VS.len() * 8);
         } else {
             (vs_ptr as *mut u64).write_unaligned(vs_word);
             cache_clean(vs_ptr, 8);
@@ -1367,7 +1423,9 @@ fn rendertest() -> io::Result<()> {
         .map_err(err)?;
     let (_vspd_ptr, vspd_va) = write_words(&dev, &vs_spd_words)?;
     println!("VS shader 0x{vs_va:x} {} SPD 0x{vspd_va:x}",
-             if use_ref_vs { "reference vector".to_string() } else { format!("word 0x{vs_word:016x}") });
+             if use_ref_vs { "reference vector".to_string() }
+             else if use_pos_vs { "position vector".to_string() }
+             else { format!("word 0x{vs_word:016x}") });
 
     // Tiler OOM exception handler: the firmware needs one registered (and
     // the group created with the flag) before it will hand tiler work off.
@@ -1386,7 +1444,7 @@ fn rendertest() -> io::Result<()> {
     for reg in [8u8] {
         ipush(&mut init_stream, move48(reg, fau_va));
     }
-    for reg in [16u8] {
+    for reg in [16u8, 18] {
         ipush(&mut init_stream, move48(reg, vspd_va));
     }
     for reg in [20u8] {
@@ -1431,6 +1489,89 @@ fn rendertest() -> io::Result<()> {
     }
     println!("init stream {init_len} bytes, sync={init_done}");
     if std::env::var("NULA_ONE_QUEUE_ONLY").is_ok() {
+        return Ok(());
+    }
+    if std::env::var("NULA_VT_MIN").is_ok() {
+        // Minimal VT entry: vertex SRT, resource request, heap, tiler
+        // context, DCD, RUN_IDVS, sync.  No reference waits or heap ops, so
+        // a stall here is attributable to RUN_IDVS itself.
+        unsafe {
+            (done_ptr as *mut u32).write_volatile(0);
+            cache_clean(done_ptr, 4);
+        }
+        // Thread storage descriptor (TSD_0 at r24): PanVK always binds one.
+        let tsd_words = g
+            .pack_with_zero_defaults(
+                "Local Storage",
+                &[
+                    ("WLS Instances", genxml::Value::Name("No Workgroup Mem")),
+                    ("TLS Address Mode", genxml::Value::Name("Packed")),
+                ],
+            )
+            .map_err(err)?;
+        let (_tsd_ptr, tsd_va) = write_words(&dev, &tsd_words)?;
+        let mut s: Vec<u8> = Vec::new();
+        for ins in [
+            move48(0, srt_va),
+            move48(24, tsd_va),
+            move48(40, tiler_va),
+            move48(66, heap_ctx),
+        ] {
+            s.extend_from_slice(&ins);
+        }
+        for word in &req {
+            s.extend_from_slice(&word.to_le_bytes());
+        }
+        let heap_set_min = g
+            .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(66))])
+            .map_err(err)?;
+        for word in &heap_set_min {
+            s.extend_from_slice(&word.to_le_bytes());
+        }
+        s.extend_from_slice(&move48(66, dcd_va));
+        for word in &run {
+            s.extend_from_slice(&word.to_le_bytes());
+        }
+        s.extend_from_slice(&move48(8, done_va));
+        s.extend_from_slice(&move32(10, 1));
+        s.extend_from_slice(&sync_add32(0, 10, 8));
+        unsafe {
+            std::ptr::copy_nonoverlapping(s.as_ptr(), ring_ptr.add(init_len as usize), s.len());
+            cache_clean(ring_ptr.add(init_len as usize), s.len());
+            (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(init_len + s.len() as u64);
+            cache_clean(input.add(CS_INPUT_INSERT), 8);
+            gpu_wmb();
+        }
+        let mut kick = CsQueueKick { buffer_gpu_addr: ring_va };
+        dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+        let mut min_done = 0u32;
+        for _ in 0..200 {
+            unsafe { cache_invalidate(done_ptr, 4) };
+            min_done = unsafe { (done_ptr as *const u32).read_volatile() };
+            if min_done != 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let extract = unsafe {
+            cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
+            (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+        };
+        println!("VT minimal: done={min_done} extract={extract}/{}", init_len + s.len() as u64);
+        unsafe { cache_invalidate(pos_ptr, 0x200) };
+        let pos = unsafe { slice::from_raw_parts(pos_ptr as *const u32, 4) };
+        let pos_abs = unsafe {
+            slice::from_raw_parts((pos_ptr as *const u32).add(0x100 / 4), 4)
+        };
+        println!("VT minimal position (LEA_BUF): {:08x?}", pos);
+        println!("VT minimal position (FAU abs): {:08x?}", pos_abs);
+        // The IDVS job may run asynchronously; re-check after a delay.
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        unsafe { cache_invalidate(pos_ptr, 0x200) };
+        let pos2 = unsafe { slice::from_raw_parts(pos_ptr as *const u32, 4) };
+        let pos_abs2 = unsafe {
+            slice::from_raw_parts((pos_ptr as *const u32).add(0x100 / 4), 4)
+        };
+        println!("VT minimal +1s position (LEA_BUF): {:08x?}", pos2);
+        println!("VT minimal +1s position (FAU abs): {:08x?}", pos_abs2);
         return Ok(());
     }
     unsafe {
@@ -1563,7 +1704,6 @@ fn rendertest() -> io::Result<()> {
     // load the heap/geometry/buffer template out of the subqueue context and
     // store it back into descriptor words 0..15, 16..23 and 24..31.
     push(&mut stream, move48(40, tiler_va));
-    push(&mut stream, move32(41, 0));
     push(&mut stream, move32(66, 0));
     push(&mut stream, move32(67, 0));
     push(&mut stream, move32(68, tiler_words[2]));
@@ -1646,8 +1786,10 @@ fn rendertest() -> io::Result<()> {
     }
     // RUN_FULLSCREEN uses the FULLSCREEN SR map: r40 = tiler context,
     // r42 = scissor box, r56 = tiler (primitive) flags.
+    // r40:r41 is the 64-bit tiler context address.  A MOVE32 to r41 here
+    // would zero the upper half (the same MOVE48/MOVE32 trap as the sync
+    // path), so only the full MOVE48 is emitted.
     push(&mut stream, move48(40, tiler_va));
-    push(&mut stream, move32(41, 0));
     let scissor = g
         .pack(
             "Scissor",
@@ -1713,6 +1855,10 @@ fn rendertest() -> io::Result<()> {
             )
             .map_err(err)?;
         push(&mut stream, move32(56, pf[0]));
+    }
+    if use_pos_vs {
+        // Vertex SRT: hardware table 0 entry 0 is the position output buffer.
+        push(&mut stream, move48(0, srt_va));
     }
     push(&mut stream, move48(66, dcd_va));
     for word in &run {
@@ -1816,112 +1962,124 @@ fn rendertest() -> io::Result<()> {
     };
     dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
 
-    // Fragment queue: consume the tiler output produced by the VT queue.
-    let (frag_ring_ptr, frag_ring_va, frag_user_io) = extra_queues[0];
-    let frag_input = unsafe { frag_user_io.add(ps) };
-    let frag_output = unsafe { frag_user_io.add(2 * ps) };
-    let mut frag_stream: Vec<u8> = Vec::new();
-    let mut fpush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
-    // VT/FRAG handshake: wait until the VT loop has published at least one
-    // sync increment in the shared sync array.
-    fpush(&mut frag_stream, move48(8, sync_va));
-    fpush(&mut frag_stream, move32(10, 1));
-    fpush(&mut frag_stream, sync_wait64(COND_GEQUAL, 10, 8));
-    let frag_req = g
-        .pack(
-            "CS REQ_RESOURCE",
-            &[
-                ("Compute", genxml::Value::Num(0)),
-                ("Fragment", genxml::Value::Num(1)),
-                ("Tiler", genxml::Value::Num(0)),
-                ("IDVS", genxml::Value::Num(0)),
-            ],
-        )
-        .map_err(err)?;
-    for word in &frag_req {
-        frag_stream.extend_from_slice(&word.to_le_bytes());
-    }
-    fpush(&mut frag_stream, move48(0, 1));
-    fpush(&mut frag_stream, move48(90, ctx_va));
-    for word in &sb {
-        frag_stream.extend_from_slice(&word.to_le_bytes());
-    }
-    fpush(&mut frag_stream, move48(66, heap_ctx));
-    for word in &heap_set {
-        frag_stream.extend_from_slice(&word.to_le_bytes());
-    }
-    // FRAGMENT SR map: r40 = FBD pointer, r42/43 = bounding box.
-    fpush(&mut frag_stream, move48(40, fbd_ptr_val & 0xffffffffffff));
-    fpush(&mut frag_stream, move32(41, (fbd_ptr_val >> 48) as u32));
-    fpush(&mut frag_stream, move32(42, 0));
-    fpush(&mut frag_stream, move32(43, (w - 1) | ((h - 1) << 16)));
-    fpush(&mut frag_stream, move48(14, first_chunk));
-    fpush(&mut frag_stream, move48(16, first_chunk + 1024 * 1024));
-    let finish = g
-        .pack(
-            "CS FINISH_FRAGMENT",
-            &[
-                ("Increment Fragment Completed", genxml::Value::Num(1)),
-                ("Wait Mask", genxml::Value::Num(0)),
-                ("First Heap Chunk", genxml::Value::Num(14)),
-                ("Last Heap Chunk", genxml::Value::Num(16)),
-                ("Signal slot", genxml::Value::Num(0)),
-            ],
-        )
-        .map_err(err)?;
-    for word in &finish {
-        frag_stream.extend_from_slice(&word.to_le_bytes());
-    }
-    let heap_frag_done = g
-        .pack(
-            "CS HEAP_OPERATION",
-            &[
-                ("Wait Mask", genxml::Value::Num(0)),
-                ("Operation", genxml::Value::Name("Fragment Completed")),
-                ("Signal slot", genxml::Value::Num(0)),
-            ],
-        )
-        .map_err(err)?;
-    for word in &heap_frag_done {
-        frag_stream.extend_from_slice(&word.to_le_bytes());
-    }
-    fpush(&mut frag_stream, move48(8, done_va));
-    fpush(&mut frag_stream, move32(10, 1));
-    fpush(&mut frag_stream, sync_add32(0, 10, 8));
-    unsafe {
-        std::ptr::copy_nonoverlapping(frag_stream.as_ptr(), frag_ring_ptr, frag_stream.len());
-        cache_clean(frag_ring_ptr, frag_stream.len());
-    }
-    let frag_len = frag_stream.len() as u64;
-    println!("submitting {frag_len} bytes on the fragment queue");
-    unsafe {
-        (frag_input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(frag_len);
-        cache_clean(frag_input.add(CS_INPUT_INSERT), 8);
-        gpu_wmb();
-    }
-    let mut frag_kick = CsQueueKick {
-        buffer_gpu_addr: frag_ring_va,
-    };
-    dev.ioctl(CS_QUEUE_KICK, &mut frag_kick)?;
-    if std::env::var("NULA_DUMP_HEAP").is_ok() {
-        // Kernel-side view of our heap and queue state from the same process.
-        let pid = std::process::id();
-        let prefix = format!("{pid}_");
-        if let Ok(entries) = std::fs::read_dir("/sys/kernel/debug/mali0/ctx") {
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if !name.starts_with(&prefix) {
-                    continue;
-                }
-                for file in ["tiler_heaps", "tiler_heaps_total", "groups"] {
-                    if let Ok(text) = std::fs::read_to_string(e.path().join(file)) {
-                        println!("debugfs ctx {name} {file}:\n{text}");
+    // On kbase, PanVK never emits a Fragment Completed heap op: the group
+    // is terminated when frag_end > vt_end.  NULA_NO_FRAG isolates the VT
+    // path (IDVS + tiling) from the fragment queue entirely.
+    let mut frag_len = 0u64;
+    let mut frag_extract = 0u64;
+    if std::env::var("NULA_NO_FRAG").is_err() {
+        // Fragment queue: consume the tiler output produced by the VT queue.
+        let (frag_ring_ptr, frag_ring_va, frag_user_io) = extra_queues[0];
+        let frag_input = unsafe { frag_user_io.add(ps) };
+        let frag_output = unsafe { frag_user_io.add(2 * ps) };
+        let mut frag_stream: Vec<u8> = Vec::new();
+        let mut fpush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+        // VT/FRAG handshake: wait until the VT loop has published at least one
+        // sync increment in the shared sync array.
+        fpush(&mut frag_stream, move48(8, sync_va));
+        fpush(&mut frag_stream, move32(10, 1));
+        fpush(&mut frag_stream, sync_wait64(COND_GEQUAL, 10, 8));
+        let frag_req = g
+            .pack(
+                "CS REQ_RESOURCE",
+                &[
+                    ("Compute", genxml::Value::Num(0)),
+                    ("Fragment", genxml::Value::Num(1)),
+                    ("Tiler", genxml::Value::Num(0)),
+                    ("IDVS", genxml::Value::Num(0)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &frag_req {
+            frag_stream.extend_from_slice(&word.to_le_bytes());
+        }
+        fpush(&mut frag_stream, move48(0, 1));
+        fpush(&mut frag_stream, move48(90, ctx_va));
+        for word in &sb {
+            frag_stream.extend_from_slice(&word.to_le_bytes());
+        }
+        fpush(&mut frag_stream, move48(66, heap_ctx));
+        for word in &heap_set {
+            frag_stream.extend_from_slice(&word.to_le_bytes());
+        }
+        // FRAGMENT SR map: r40 = FBD pointer, r42/43 = bounding box.
+        fpush(&mut frag_stream, move48(40, fbd_ptr_val & 0xffffffffffff));
+        fpush(&mut frag_stream, move32(41, (fbd_ptr_val >> 48) as u32));
+        fpush(&mut frag_stream, move32(42, 0));
+        fpush(&mut frag_stream, move32(43, (w - 1) | ((h - 1) << 16)));
+        fpush(&mut frag_stream, move48(14, first_chunk));
+        fpush(&mut frag_stream, move48(16, first_chunk + 1024 * 1024));
+        let finish = g
+            .pack(
+                "CS FINISH_FRAGMENT",
+                &[
+                    ("Increment Fragment Completed", genxml::Value::Num(1)),
+                    ("Wait Mask", genxml::Value::Num(0)),
+                    ("First Heap Chunk", genxml::Value::Num(14)),
+                    ("Last Heap Chunk", genxml::Value::Num(16)),
+                    ("Signal slot", genxml::Value::Num(0)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &finish {
+            frag_stream.extend_from_slice(&word.to_le_bytes());
+        }
+        let heap_frag_done = g
+            .pack(
+                "CS HEAP_OPERATION",
+                &[
+                    ("Wait Mask", genxml::Value::Num(0)),
+                    ("Operation", genxml::Value::Name("Fragment Completed")),
+                    ("Signal slot", genxml::Value::Num(0)),
+                ],
+            )
+            .map_err(err)?;
+        for word in &heap_frag_done {
+            frag_stream.extend_from_slice(&word.to_le_bytes());
+        }
+        fpush(&mut frag_stream, move48(8, done_va));
+        fpush(&mut frag_stream, move32(10, 1));
+        fpush(&mut frag_stream, sync_add32(0, 10, 8));
+        unsafe {
+            std::ptr::copy_nonoverlapping(frag_stream.as_ptr(), frag_ring_ptr, frag_stream.len());
+            cache_clean(frag_ring_ptr, frag_stream.len());
+        }
+        frag_len = frag_stream.len() as u64;
+        println!("submitting {frag_len} bytes on the fragment queue");
+        unsafe {
+            (frag_input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(frag_len);
+            cache_clean(frag_input.add(CS_INPUT_INSERT), 8);
+            gpu_wmb();
+        }
+        let mut frag_kick = CsQueueKick {
+            buffer_gpu_addr: frag_ring_va,
+        };
+        dev.ioctl(CS_QUEUE_KICK, &mut frag_kick)?;
+        frag_extract = unsafe {
+            cache_invalidate(frag_output.add(CS_OUTPUT_EXTRACT), 8);
+            (frag_output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+        };
+        if std::env::var("NULA_DUMP_HEAP").is_ok() {
+            // Kernel-side view of our heap and queue state from the same process.
+            let pid = std::process::id();
+            let prefix = format!("{pid}_");
+            if let Ok(entries) = std::fs::read_dir("/sys/kernel/debug/mali0/ctx") {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if !name.starts_with(&prefix) {
+                        continue;
+                    }
+                    for file in ["tiler_heaps", "tiler_heaps_total", "groups"] {
+                        if let Ok(text) = std::fs::read_to_string(e.path().join(file)) {
+                            println!("debugfs ctx {name} {file}:\n{text}");
+                        }
                     }
                 }
             }
         }
-    }
 
+
+    }
 
     let done = unsafe { slice::from_raw_parts(done_ptr, ps) };
     let mut seen = 0u32;
@@ -1936,10 +2094,6 @@ fn rendertest() -> io::Result<()> {
     let extract = unsafe {
         cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
         (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
-    };
-    let frag_extract = unsafe {
-        cache_invalidate(frag_output.add(CS_OUTPUT_EXTRACT), 8);
-        (frag_output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
     };
     println!("completion sync: done={seen} extract={extract}/{cmd_len} frag_extract={frag_extract}/{frag_len}");
     unsafe { cache_invalidate(tdesc_ptr, 64) };
@@ -1963,12 +2117,27 @@ fn rendertest() -> io::Result<()> {
     let pl_head = unsafe { slice::from_raw_parts(pl_ptr, 16) };
     let tc_words = unsafe { slice::from_raw_parts(tiler_ptr as *const u32, 32) };
     println!("polygon list head: {:02x?}", pl_head);
+    println!("tiler ctx words 0..8: {:08x?}", &tc_words[0..8]);
     println!("tiler ctx words 8..14: {:08x?}", &tc_words[8..14]);
+    unsafe { cache_invalidate(ctx_ptr, 64) };
+    let last_error = unsafe { (ctx_ptr.add(12) as *const u32).read_volatile() };
+    println!("subqueue ctx last_error: 0x{last_error:x}");
 
     unsafe { cache_invalidate(rt_ptr, 64) };
     let rt_bytes = unsafe { slice::from_raw_parts(rt_ptr, 64) };
     println!("render target first pixels: {:02x?}", rt_bytes);
     let coloured = rt_bytes.iter().any(|b| *b != 0);
+
+    // Did the IDVS vertex shader run?  First store: absolute address from
+    // FAU.  Second store: address materialised by LEA_BUF from our SRT.
+    unsafe { cache_invalidate(pos_ptr, 0x200) };
+    let pos = unsafe { slice::from_raw_parts(pos_ptr as *const u32, 4) };
+    let pos_abs =
+        unsafe { slice::from_raw_parts((pos_ptr as *const u32).add(0x100 / 4), 4) };
+    let pos_written = pos.iter().any(|w| *w != 0xaaaaaaaa);
+    let abs_written = pos_abs.iter().any(|w| *w != 0xaaaaaaaa);
+    println!("position buffer (LEA_BUF): {:08x?} written: {pos_written}", pos);
+    println!("position buffer (FAU abs): {:08x?} written: {abs_written}", pos_abs);
 
     unsafe { libc::munmap(user_io as *mut libc::c_void, user_io_size) };
     let mut term = CsQueueTerminate { buffer_gpu_addr: ring_va };
@@ -1988,7 +2157,7 @@ fn rendertest() -> io::Result<()> {
     }
     let _ = dev.tiler_heap_term(heap_ctx);
     if seen != 0 {
-        println!("rendertest submitted, colour written: {coloured}");
+        println!("rendertest submitted, colour written: {coloured} position written: {pos_written} (lea) {abs_written} (fau)");
         Ok(())
     } else {
         Err(io::Error::new(io::ErrorKind::TimedOut, "fragment job did not complete"))
