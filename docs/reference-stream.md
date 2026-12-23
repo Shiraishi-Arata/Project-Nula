@@ -623,3 +623,12 @@ T_EP(Alloc/Req) 0/4, BLOCKED_REASON UNBLOCKED` and a live CMD_PTR window
 of CALL entries.  Our group never holds a CSG assignment when observed,
 whether idle or blocked; the CS instructions still execute, so the
 assignment exists only transiently, if at all.
+
+## PanVK compute code BO preserved
+
+`refs/panvk_compute_code.bin` (65536 bytes, md5
+7260928d09b076ab8a5dfa0288292824) is a live PanVK compute code BO pulled
+from the device dumps (mapping `0x5ffe1a0000` of pid 16076).  It contains
+`RUN_COMPUTE` words interleaved with descriptor data; `tools/extract_compute.py`
+prints the window around the first RUN.  Establishing the instruction vs.
+data layout and extending `decode_ring.py` is the next step.
