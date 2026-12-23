@@ -200,3 +200,16 @@ This is why the loop cannot be copied blindly: it interprets the subqueue
 context with PanVK's private layout (sync object array, descriptor ring
 bookkeeping), which Nula does not model yet.  Reproducing the loop therefore
 requires implementing that context layout first.
+
+## Where the replayed loop stalls
+
+With the loop replayed, VT extract stops at 656 (`extract=656/1032`), which
+is 96 bytes into the copied loop - the BRANCH after
+`ADD_IMM32 r69 = r69 + r68 - 5`.  Register `r69` is one of the seven words
+loaded from the subqueue context, i.e. `render.desc_ringbuf.syncobj`, and
+`r68` is `reg_dump_addr`.  The branch is waiting for the descriptor-ring sync
+object to reach a value the tiler is supposed to publish.
+
+So the stall is a *symptom*: the loop is doing exactly what it should while
+the tiler produces no descriptors.  Supplying more scoreboard signals cannot
+help; the tiler launch itself is the remaining problem.
