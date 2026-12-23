@@ -275,3 +275,11 @@ the sway context) from a glmark client returns 512 KiB that gzip to 543
 bytes - entirely zero.  The ring address is per-process, so the sway value
 does not identify another process ring; each process context must be
 read for its own desc_ringbuf.ptr before capturing.
+
+Two-pass check: the glmark client context has exactly the same values as
+sway (desc_ringbuf.ptr 0x5fffe19000, pos 0, tiler_heap 0x5ffff9b000, geom
+0x5ffff9c010), so the address was right.  The 512 KiB at that address was
+still all zero at capture time: the descriptor ring was drained when we
+sampled it.  Catching TILER_CONTEXT entries needs a capture while the
+fragment queue is behind the tiler (during heavy tiling), not at an idle
+instant.
