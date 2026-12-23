@@ -1138,16 +1138,28 @@ fn rendertest() -> io::Result<()> {
     // per-frame ring entry).  Submit it, drain it, then reuse the ring.
     let (idvs_desc_ptr, idvs_desc_va) = dev.alloc_map(ps)?;
     unsafe { std::ptr::write_bytes(idvs_desc_ptr, 0, ps) };
+    // Shader Program Descriptor for the fragment program: descriptor type
+    // Shader, stage Fragment, 64 registers per thread, binary = shader VA.
+    let spd_words = g
+        .pack_with_zero_defaults(
+            "Shader Program",
+            &[
+                ("Type", genxml::Value::Name("Shader")),
+                ("Stage", genxml::Value::Name("Fragment")),
+                ("Register allocation", genxml::Value::Name("64 Per Thread")),
+                ("Binary", genxml::Value::Num(sh_va)),
+            ],
+        )
+        .map_err(err)?;
+    let (spd_ptr, spd_va) = write_words(&dev, &spd_words)?;
+    println!("SPD: va 0x{spd_va:x} ({} words)", spd_words.len());
     let mut init_stream: Vec<u8> = Vec::new();
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
     ipush(&mut init_stream, move48(0, 1));
-    for reg in [4u8, 12u8, 20u8] {
-        ipush(&mut init_stream, move48(reg, idvs_desc_va));
-        ipush(&mut init_stream, move32(reg + 1, 0));
-    }
-    ipush(&mut init_stream, move48(8, fau_va));
-    ipush(&mut init_stream, move32(9, 0));
+    // SPD_2 with a real Shader Program descriptor.
+    ipush(&mut init_stream, move48(20, spd_va));
+    ipush(&mut init_stream, move32(21, 0));
     ipush(&mut init_stream, move48(8, done_va));
     ipush(&mut init_stream, move32(9, 0));
     ipush(&mut init_stream, move32(10, 1));
