@@ -125,3 +125,22 @@ inspected from the dumps.
 Resolving this needs more ISA field semantics than `isa-v9-v14.xml` carries
 (it names fields but does not describe them), or a capture that includes the
 constant block.
+
+## The FAU constant block at 0x5ffec00000
+
+Captured on the device with `MALIDUMP_FORCE_ADDR=0x5ffec00000
+MALIDUMP_FORCE_SIZE=0x4000` (16 KiB, 252 non-zero 32-bit words).
+
+Layout: a repeating 12-byte pattern every 0x200 bytes at offsets
+0x100, 0x300, 0x500 ... :
+
+```
+0000efff  efff0201  02010000
+```
+
+with unique data at 0x0f40 (`0040f0ef aecbfa01 5f052b94 00000323`) and
+0x1140 (`45bfeff5 29320100 42910a64 00f21182`).  The word `5f052b94` at
+0x0f48 is the only value that looks like part of a GPU pointer.
+
+This is the block FAU_2 references; the per-slot pattern suggests a
+descriptor array (one entry per 0x200 bytes) rather than plain constants.
