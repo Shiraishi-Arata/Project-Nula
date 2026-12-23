@@ -215,3 +215,23 @@ types it as `SourceEncoding64`, an encoded source operand.  So "src0 = 64"
 does not mean the address register is r64, and the r4:r5 vs r64 question was
 mis-posed.  The address must be decoded from the source encoding, which the
 XML does not describe semantically.
+
+## SourceEncoding64 resolved: 6-bit register + 2-bit flags
+
+The ISA XML names the type but doesn't define it.  The reference values do:
+every observed `src0` splits as `reg = src0 & 0x3f`, `flags = src0 >> 6`:
+
+```
+ 64 -> r0  flags 1     124 -> r60 flags 1    192 -> r0  flags 3
+131 -> r3  flags 2     134 -> r6  flags 2    208 -> r16 flags 3
+```
+
+So "r64..r73" in the raw decodes are really r0..r9 accessed with flag 1
+(a 64-bit/staging access), and "r131..r135" are r3..r7 with flag 2.
+
+That resolves the position-store address source: the reference's final
+sequence `MOV r0 = r68; MOV r1 = r69; STORE src0 = 64` is
+`MOV r0 = r4; MOV r1 = r5; STORE address = r0:r1` - and `r4:r5` is exactly
+what `LEA_BUF_IMM` produced.  Reading 1 was correct: the store address comes
+from `LEA_BUF_IMM` via `r4:r5` (copied to `r0:r1`), not from a preloaded
+`r64`.
