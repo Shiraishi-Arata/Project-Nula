@@ -184,7 +184,10 @@ mod tests {
     fn tiler_context_layout() {
         let g = GenXml::load();
         let words = build_tiler_context(&g, 0x1000, 256, 256, 0x6000_0000, 0x2000).unwrap();
-        assert_eq!(words[0], 0x1000); // polygon list at word 0
+        // Words 0:1 stay zero: the tiler updates the polygon list itself
+        // (the reference resets it to 0 before the run).
+        assert_eq!(words[0], 0);
+        assert_eq!(words[1], 0);
         assert_eq!(words[3] & 0xffff, 255); // width - 1
         assert_eq!((words[3] >> 16) & 0xffff, 255); // height - 1
         assert_eq!(words[6], 0x6000_0000); // heap
