@@ -114,11 +114,11 @@ pub fn build_tiler_context(
     heap: u64,
     geometry_buffer: u64,
 ) -> Result<Vec<u32>, String> {
-    g.pack_with_zero_defaults(
+    let mut words = g.pack_with_zero_defaults(
         "Tiler Context",
         &[
             ("Polygon List", Value::Num(polygon_list)),
-            ("Hierarchy Mask", Value::Num(0xff)),
+            ("Hierarchy Mask", Value::Num(0xfe)),
             ("Sample Pattern", Value::Name("Single-sampled")),
             ("Sample test disable", Value::Num(0)),
             ("First provoking vertex", Value::Num(0)),
@@ -131,7 +131,10 @@ pub fn build_tiler_context(
             ("Completed top", Value::Num(0)),
             ("Completed bottom", Value::Num(0)),
         ],
-    )
+    )?;
+    // Private state word 0: the reference tiler descriptor has 1 here.
+    words[24] = 1;
+    Ok(words)
 }
 
 /// Build a blend descriptor that just writes the source colour (opaque).
