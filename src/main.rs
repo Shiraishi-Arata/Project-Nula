@@ -999,7 +999,7 @@ fn rendertest() -> io::Result<()> {
     let mut bind = CsQueueBind {
         buffer_gpu_addr: ring_va,
         group_handle,
-        csi_index: 1,
+        csi_index: 0,
         padding: [0; 6],
     };
     dev.ioctl(CS_QUEUE_BIND, &mut bind)?;
@@ -1024,7 +1024,7 @@ fn rendertest() -> io::Result<()> {
     // The reference group binds all three CS (VT, FRAG, COMPUTE); the heap is
     // group-scoped, so bind the other two queues too.
     let mut extra_queues: Vec<(*mut u8, u64, *mut u8)> = Vec::new();
-    for csi in [0u8, 2u8] {
+    for csi in [1u8, 2u8] {
         let (r_ptr, r_va) = dev.alloc_map(ring_size)?;
         unsafe { std::ptr::write_bytes(r_ptr, 0, ring_size) };
         let mut reg = CsQueueRegister {
@@ -1233,6 +1233,60 @@ fn rendertest() -> io::Result<()> {
     push(&mut stream, move32(15, 0));
     push(&mut stream, move48(16, first_chunk + 1024 * 1024));
     push(&mut stream, move32(17, 0));
+    let finish_tiling = g.pack("CS FINISH_TILING", &[]).map_err(err)?;
+    for word in &finish_tiling {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr, stream.len());
+        cache_clean(ring_ptr, stream.len());
+    }
+    let cmd_len = stream.len() as u64;
+    println!("submitting {cmd_len} bytes: FBD SR40, bbox, DCD, REQ_RESOURCE tiler, RUN_FULLSCREEN on VT");
+    unsafe {
+        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
+        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        gpu_wmb();
+    }
+    let mut kick = CsQueueKick {
+        buffer_gpu_addr: ring_va,
+    };
+    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+
+    // Fragment queue: consume the tiler output produced by the VT queue.
+    let (frag_ring_ptr, frag_ring_va, frag_user_io) = extra_queues[0];
+    let frag_input = unsafe { frag_user_io.add(ps) };
+    let frag_output = unsafe { frag_user_io.add(2 * ps) };
+    let mut frag_stream: Vec<u8> = Vec::new();
+    let mut fpush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
+    let frag_req = g
+        .pack(
+            "CS REQ_RESOURCE",
+            &[
+                ("Compute", genxml::Value::Num(0)),
+                ("Fragment", genxml::Value::Num(1)),
+                ("Tiler", genxml::Value::Num(0)),
+                ("IDVS", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &frag_req {
+        frag_stream.extend_from_slice(&word.to_le_bytes());
+    }
+    fpush(&mut frag_stream, move48(0, 1));
+    fpush(&mut frag_stream, move48(90, ctx_va));
+    for word in &sb {
+        frag_stream.extend_from_slice(&word.to_le_bytes());
+    }
+    fpush(&mut frag_stream, move48(66, heap_ctx));
+    for word in &heap_set {
+        frag_stream.extend_from_slice(&word.to_le_bytes());
+    }
+    fpush(&mut frag_stream, move48(14, first_chunk));
+    fpush(&mut frag_stream, move32(15, 0));
+    fpush(&mut frag_stream, move48(16, first_chunk + 1024 * 1024));
+    fpush(&mut frag_stream, move32(17, 0));
     let finish = g
         .pack(
             "CS FINISH_FRAGMENT",
@@ -1246,7 +1300,7 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     for word in &finish {
-        stream.extend_from_slice(&word.to_le_bytes());
+        frag_stream.extend_from_slice(&word.to_le_bytes());
     }
     let heap_frag_done = g
         .pack(
@@ -1259,28 +1313,27 @@ fn rendertest() -> io::Result<()> {
         )
         .map_err(err)?;
     for word in &heap_frag_done {
-        stream.extend_from_slice(&word.to_le_bytes());
+        frag_stream.extend_from_slice(&word.to_le_bytes());
     }
-    push(&mut stream, move48(8, done_va));
-    push(&mut stream, move32(9, 0));
-    push(&mut stream, move32(10, 1));
-    push(&mut stream, sync_add32(0, 10, 8));
-
+    fpush(&mut frag_stream, move48(8, done_va));
+    fpush(&mut frag_stream, move32(9, 0));
+    fpush(&mut frag_stream, move32(10, 1));
+    fpush(&mut frag_stream, sync_add32(0, 10, 8));
     unsafe {
-        std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr, stream.len());
-        cache_clean(ring_ptr, stream.len());
+        std::ptr::copy_nonoverlapping(frag_stream.as_ptr(), frag_ring_ptr, frag_stream.len());
+        cache_clean(frag_ring_ptr, frag_stream.len());
     }
-    let cmd_len = stream.len() as u64;
-    println!("submitting {cmd_len} bytes: FBD SR40, bbox, DCD, REQ_RESOURCE tiler, RUN_FULLSCREEN, SYNC_ADD");
+    let frag_len = frag_stream.len() as u64;
+    println!("submitting {frag_len} bytes on the fragment queue");
     unsafe {
-        (input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(cmd_len);
-        cache_clean(input.add(CS_INPUT_INSERT), 8);
+        (frag_input.add(CS_INPUT_INSERT) as *mut u64).write_volatile(frag_len);
+        cache_clean(frag_input.add(CS_INPUT_INSERT), 8);
         gpu_wmb();
     }
-    let mut kick = CsQueueKick {
-        buffer_gpu_addr: ring_va,
+    let mut frag_kick = CsQueueKick {
+        buffer_gpu_addr: frag_ring_va,
     };
-    dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+    dev.ioctl(CS_QUEUE_KICK, &mut frag_kick)?;
 
     let done = unsafe { slice::from_raw_parts(done_ptr, ps) };
     let mut seen = 0u32;
@@ -1296,7 +1349,11 @@ fn rendertest() -> io::Result<()> {
         cache_invalidate(output.add(CS_OUTPUT_EXTRACT), 8);
         (output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
     };
-    println!("completion sync: done={seen} extract={extract}/{cmd_len}");
+    let frag_extract = unsafe {
+        cache_invalidate(frag_output.add(CS_OUTPUT_EXTRACT), 8);
+        (frag_output.add(CS_OUTPUT_EXTRACT) as *const u64).read_volatile()
+    };
+    println!("completion sync: done={seen} extract={extract}/{cmd_len} frag_extract={frag_extract}/{frag_len}");
     // The CS output page carries the firmware's own status words.
     let out_page = unsafe { slice::from_raw_parts(output, ps) };
     let mut status = Vec::new();
