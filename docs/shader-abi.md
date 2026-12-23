@@ -187,3 +187,25 @@ pointers the ring stores into r4/r8/r12/r20) and repeated references to
 0x5ffee00000.  A forced capture of 0x5ffee00000 returns 0 bytes: that
 memory is GPU-only and cannot be read from the CPU, so the buffer table it
 may hold is not inspectable from inside the process.
+
+## Real buffer descriptors found
+
+Scanning every captured mapping at 32-byte alignment for `Buffer`
+descriptors (`Type = Buffer`, address in the GPU VA range) finds four:
+
+```
+0x5fff9a09c0  size 0xed000   addr 0x5ffec00000  word4 0x60
+0x5fff9b0000  size 0x30      addr 0x5fffb00000
+0x5fff9b0080  size 0x10      addr 0x5fffb00040
+0x5fff9b02c0  size 0x100000  addr 0x5fff000000
+```
+
+The first one describes exactly the FAU constant block captured earlier
+(size 0xed000 at 0x5ffec00000), which validates both the descriptor format
+and the capture.  The three at 0x5fff9b0000 are small buffers - 48 bytes,
+16 bytes - and a 1 MiB one; the 48/16-byte ones are the shape of position or
+attribute buffers for a tiny draw.
+
+So buffer descriptors are 32 bytes with `Type` in word 0, `Size` in word 1
+and a 64-bit `Address` in words 2:3, and they live in ordinary SAME_VA BOs
+that we can read.
