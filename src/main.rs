@@ -1305,6 +1305,18 @@ fn rendertest() -> io::Result<()> {
     let mut ipush = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
     ipush(&mut init_stream, move48(90, ctx_va));
     ipush(&mut init_stream, move48(0, 1));
+    // Fill every IDVS descriptor slot with a valid pointer: SRT_2/3,
+    // FAU_0..3 and SPD_0..3.  The reference only needs some of them, but a
+    // NULL slot may stop IDVS before it launches the tiler.
+    for reg in [4u8] {
+        ipush(&mut init_stream, move48(reg, idvs_desc_va));
+    }
+    for reg in [8u8] {
+        ipush(&mut init_stream, move48(reg, fau_va));
+    }
+    for reg in [20u8] {
+        ipush(&mut init_stream, move48(reg, spd_va));
+    }
     // Sync LAST: in the reference stream the completion sync is always the
     // final instruction of a ring entry.
     ipush(&mut init_stream, move48(8, done_va));
