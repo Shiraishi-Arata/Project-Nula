@@ -1291,6 +1291,9 @@ fn rendertest() -> io::Result<()> {
         //   56 render.geom_buf       (address | size >> 12)
         (ctx_ptr as *mut u64).write_unaligned(sync_va);
         // reg_dump_addr: where a fault dump is written.  Use a valid BO.
+        // iter_sb: the scoreboard iterator the firmware uses.  The reference
+        // context has 3 (the first endpoint of the SET_SB_ENTRY sequence).
+        (ctx_ptr.add(8) as *mut u32).write_unaligned(3);
         (ctx_ptr.add(16) as *mut u64).write_unaligned(idvs_desc_va);
         (ctx_ptr.add(24) as *mut u64).write_unaligned(sync_va + 192);
         (ctx_ptr.add(32) as *mut u64).write_unaligned(tdesc_va);

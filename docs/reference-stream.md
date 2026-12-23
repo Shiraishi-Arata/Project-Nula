@@ -213,3 +213,24 @@ object to reach a value the tiler is supposed to publish.
 So the stall is a *symptom*: the loop is doing exactly what it should while
 the tiler produces no descriptors.  Supplying more scoreboard signals cannot
 help; the tiler launch itself is the remaining problem.
+
+## Reference subqueue context, read from the sway dump
+
+The context r90 points at (0x5ffffe6380, inside the dumped mapping):
+
+```
+0x00 syncobjs             0x5ffff9a000
+0x08 iter_sb+last_error   0x3            (iter_sb = 3, last_error = 0)
+0x10 reg_dump_addr        0x5ffffe6300
+0x18 desc_ringbuf.syncobj 0x5ffff9a0c0
+0x20 desc_ringbuf.ptr     0x5fffe19000
+0x28 desc_ringbuf.pos     0
+0x30 tiler_heap           0x5ffff9b000
+0x38 geom_buf             0x5ffff9c010   (address | 64 KiB >> 12)
+0x40..0x68                0
+0x70                      0x0100000000000001
+0x78                      0
+```
+
+Nula now writes every field except the descriptor ring addresses (which are
+its own BOs) and `iter_sb`, which was 0 and is now 3 to match.
