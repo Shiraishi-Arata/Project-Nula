@@ -234,3 +234,26 @@ The context r90 points at (0x5ffffe6380, inside the dumped mapping):
 
 Nula now writes every field except the descriptor ring addresses (which are
 its own BOs) and `iter_sb`, which was 0 and is now 3 to match.
+
+## In-flight group comparison (Nula vs live PanVK)
+
+Captured while a PanVK client (glmark2-wayland) is actively rendering:
+
+```
+PanVK (in flight): GroupID 0, CSG NR 4, prio 12, Run State 1,
+                   C_EP 1/4, F_EP 0/4, T_EP 1/4, Idle N
+                   insert 0x3de900, extract 0x3de748, Active 1, Doorbell 5
+Nula  (in flight): GroupID 0, CSG NR 0, prio 10, Run State 1,
+                   C_EP 0/4, F_EP 4/4, T_EP 1/4, Idle Y
+                   insert = extract = 0x2d8, Active 1, Doorbell 1
+```
+
+Both have Run State 1 and a tiler endpoint allocated (T_EP 1/4), so the
+CSG assignment and tiler endpoint grant are normal in Nula.  The differences
+are transient: PanVK has work pending (insert > extract, Idle N) and holds a
+compute endpoint, while Nula holds the four fragment endpoints and is idle by
+the time of the dump.
+
+Conclusion: the kernel-visible launch path is not the problem - the tiler is
+assigned to Nula's group.  The failure is in how the tiler interprets the job
+(tiler context / primitive state).
