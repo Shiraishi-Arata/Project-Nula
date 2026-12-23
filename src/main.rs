@@ -456,7 +456,7 @@ fn synctest() -> io::Result<()> {
         unsafe {
             std::ptr::write_bytes(ctx_ptr, 0, ps);
             (ctx_ptr as *mut u64).write_unaligned(target_va);
-            cache_clean(ctx_ptr, 64);
+            cache_clean(ctx_ptr, 0x80);
         }
         println!("ctx BO 0x{ctx_va:x}");
         stream.push(move48(90, ctx_va));
@@ -1297,6 +1297,9 @@ fn rendertest() -> io::Result<()> {
         (ctx_ptr.add(40) as *mut u32).write_unaligned(0);
         (ctx_ptr.add(48) as *mut u64).write_unaligned(hdesc_va);
         (ctx_ptr.add(56) as *mut u64).write_unaligned(geom_va | ((64 * 1024) >> 12));
+        // Reference stores {1, 0x1000000} at context offset 0x70.
+        (ctx_ptr.add(0x70) as *mut u64).write_unaligned(1);
+        (ctx_ptr.add(0x74) as *mut u64).write_unaligned(0x1000000);
         // The reference driver starts every sync object at 1.
         // The firmware waits on these sync values at group start; the
         // reference driver initialises every sync object to 1.
@@ -1617,6 +1620,10 @@ fn rendertest() -> io::Result<()> {
         }
     }
 
+    if std::env::var("NULA_DUMP_STREAM").is_ok() {
+        std::fs::write("/tmp/nula_vt_stream.bin", &stream)?;
+        println!("dumped VT stream ({} bytes) to /tmp/nula_vt_stream.bin", stream.len());
+    }
     unsafe {
         std::ptr::copy_nonoverlapping(stream.as_ptr(), ring_ptr.add(init_len as usize), stream.len());
         cache_clean(ring_ptr.add(init_len as usize), stream.len());
