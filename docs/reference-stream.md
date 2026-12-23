@@ -283,3 +283,11 @@ still all zero at capture time: the descriptor ring was drained when we
 sampled it.  Catching TILER_CONTEXT entries needs a capture while the
 fragment queue is behind the tiler (during heavy tiling), not at an idle
 instant.
+
+Repeated sampling: with MALIDUMP_REPEAT=40/MALIDUMP_INTERVAL=120 during a 10 s
+glmark run, all 40 captures of the 512 KiB descriptor ring (at
+0x5fffe19000) gzip to 543 bytes - every one is all zero.  The VT and FRAG
+contexts both point at that same ring (COMPUTE has none), so the address is
+right; either the firmware clears entries as it consumes them or the
+pointer is an alias whose writes land elsewhere.  A faster sampling burst
+around a heavy frame is needed to catch an entry.

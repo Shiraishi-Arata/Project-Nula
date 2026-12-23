@@ -32,8 +32,20 @@ dump_thread(void *arg)
    unsigned long force_size = force_size_env ? strtoul(force_size_env, NULL, 0)
                                              : MAX_DUMP_SIZE;
 
+   const char *repeat_env = getenv("MALIDUMP_REPEAT");
+   unsigned repeat = repeat_env ? (unsigned)atoi(repeat_env) : 1;
+   const char *interval_env = getenv("MALIDUMP_INTERVAL");
+   unsigned interval_ms = interval_env ? (unsigned)atoi(interval_env) : 100;
+   if (repeat < 1)
+      repeat = 1;
+
    char line[512];
    unsigned dumped = 0;
+   for (unsigned iter = 0; iter < repeat; iter++) {
+      if (iter) {
+         usleep(interval_ms * 1000);
+         rewind(maps);
+      }
    while (fgets(line, sizeof(line), maps)) {
       if (!strstr(line, "/dev/mali0"))
          continue;
@@ -50,8 +62,8 @@ dump_thread(void *arg)
          if (from + len > end)
             len = end - from;
          char path[160];
-         snprintf(path, sizeof(path), "/tmp/malidump_forced_%lx_%lx.bin", from,
-                  len);
+         snprintf(path, sizeof(path), "/tmp/malidump_forced_%lx_%lx_%u.bin",
+                  from, len, iter);
          int out = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
          if (out >= 0) {
             ssize_t n = write(out, (const void *)from, len);
@@ -61,7 +73,7 @@ dump_thread(void *arg)
          }
          continue;
       }
-      if (perms[0] != 'r' || end - start > MAX_DUMP_SIZE)
+      if (iter || perms[0] != 'r' || end - start > MAX_DUMP_SIZE)
          continue;
 
       char path[160];
@@ -74,6 +86,7 @@ dump_thread(void *arg)
       close(out);
       if (n > 0)
          dumped++;
+   }
    }
    fclose(maps);
    fprintf(stderr, "malidump: %u mappings\\n", dumped);
