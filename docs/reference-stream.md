@@ -566,3 +566,25 @@ bound queue (ring address, insert/extract, active) and the raw CS words at
 CMD_PTR - a kernel-side copy of the submitted stream.  At hold time after
 the run, insert == extract and the queue is inactive; the group shows
 CSG NR -1, run state 4 (idle).
+
+## Kernel view of Nula's VT queue during a held run
+
+With `NULA_HOLD_EARLY=<s>` (hold right after the kick), `ctx/<pid>_<id>/groups`
+for our context shows, 8 s into the hold:
+
+```
+GroupID 0, CSG NR -1, Run State 4, Priority 1
+queue 0: ring 0x5ffff14000 size 0x10000 insert 0x1d8 extract 0x1d8
+         active 0 doorbell -1
+SAVED_CMD_PTR 0x5ffff141d8
+raw words: ... MOVE48 r66 = heap ; HEAP_SET ; HEAP_OPERATION ;
+           MOVE48 r66 = DCD ; RUN_IDVS 0x0600004200000000 ;
+           MOVE48 r8 = done ; MOVE32 r10 = 1 ; SYNC_ADD32
+```
+
+The firmware consumed the whole stream (insert == extract) and the queue
+is idle with no CSG assigned, while a working PanVK VT queue at a random
+moment is continuously busy (`CSG NR 0, doorbell 1, Active 1`).  The raw
+words confirm RUN_IDVS retires without launching tiler work: there is no
+difference in the submitted instruction text, so the launch decision is
+made inside the firmware from state we cannot see from either side.

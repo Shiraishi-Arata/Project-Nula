@@ -1630,6 +1630,12 @@ fn rendertest() -> io::Result<()> {
         }
         let mut kick = CsQueueKick { buffer_gpu_addr: ring_va };
         dev.ioctl(CS_QUEUE_KICK, &mut kick)?;
+        // Keep the entry pending so debugfs shows the live queue state.
+        if let Ok(v) = std::env::var("NULA_HOLD_EARLY") {
+            let secs: u64 = v.parse().unwrap_or(15);
+            println!("holding after kick for {secs}s");
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+        }
         let mut min_done = 0u32;
         for _ in 0..200 {
             unsafe { cache_invalidate(done_ptr, 4) };
