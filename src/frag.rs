@@ -117,7 +117,9 @@ pub fn build_tiler_context(
     let mut words = g.pack_with_zero_defaults(
         "Tiler Context",
         &[
-            ("Polygon List", Value::Num(polygon_list)),
+            // The reference resets the polygon list to 0 before the run and
+            // lets the tiler update words 0:1 itself.
+            ("Polygon List", Value::Num(0)),
             ("Hierarchy Mask", Value::Num(0xfe)),
             ("Sample Pattern", Value::Name("Single-sampled")),
             ("Sample test disable", Value::Num(0)),
