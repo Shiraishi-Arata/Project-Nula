@@ -1882,6 +1882,25 @@ fn rendertest() -> io::Result<()> {
         buffer_gpu_addr: frag_ring_va,
     };
     dev.ioctl(CS_QUEUE_KICK, &mut frag_kick)?;
+    if std::env::var("NULA_DUMP_HEAP").is_ok() {
+        // Kernel-side view of our heap and queue state from the same process.
+        let pid = std::process::id();
+        let prefix = format!("{pid}_");
+        if let Ok(entries) = std::fs::read_dir("/sys/kernel/debug/mali0/ctx") {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.starts_with(&prefix) {
+                    continue;
+                }
+                for file in ["tiler_heaps", "tiler_heaps_total", "groups"] {
+                    if let Ok(text) = std::fs::read_to_string(e.path().join(file)) {
+                        println!("debugfs ctx {name} {file}:\n{text}");
+                    }
+                }
+            }
+        }
+    }
+
 
     let done = unsafe { slice::from_raw_parts(done_ptr, ps) };
     let mut seen = 0u32;
@@ -1924,25 +1943,6 @@ fn rendertest() -> io::Result<()> {
     let tc_words = unsafe { slice::from_raw_parts(tiler_ptr as *const u32, 32) };
     println!("polygon list head: {:02x?}", pl_head);
     println!("tiler ctx words 8..14: {:08x?}", &tc_words[8..14]);
-
-    if std::env::var("NULA_DUMP_HEAP").is_ok() {
-        // Kernel-side view of our heap and queue state from the same process.
-        let pid = std::process::id();
-        let prefix = format!("{pid}_");
-        if let Ok(entries) = std::fs::read_dir("/sys/kernel/debug/mali0/ctx") {
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if !name.starts_with(&prefix) {
-                    continue;
-                }
-                for file in ["tiler_heaps", "tiler_heaps_total", "groups"] {
-                    if let Ok(text) = std::fs::read_to_string(e.path().join(file)) {
-                        println!("debugfs ctx {name} {file}:\n{text}");
-                    }
-                }
-            }
-        }
-    }
 
     unsafe { cache_invalidate(rt_ptr, 64) };
     let rt_bytes = unsafe { slice::from_raw_parts(rt_ptr, 64) };
