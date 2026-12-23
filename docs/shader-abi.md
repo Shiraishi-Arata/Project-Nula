@@ -235,3 +235,20 @@ sequence `MOV r0 = r68; MOV r1 = r69; STORE src0 = 64` is
 what `LEA_BUF_IMM` produced.  Reading 1 was correct: the store address comes
 from `LEA_BUF_IMM` via `r4:r5` (copied to `r0:r1`), not from a preloaded
 `r64`.
+
+## Mapping LEA_BUF's index: what is left
+
+With the address path resolved, the only open question is where
+`encoded_buffer_table_index = 13` points.  Checked so far:
+
+- `SRT_2` (`r4` at capture time): 16 entries, index 13 is all zero;
+- the FAU constant block (`0x5ffec00000`): constant data, not descriptors;
+- the readable Buffer descriptors: `0x5fff9b0000` +0x0 (48 B), +0x80
+  (16 B), +0x2c0 (1 MiB) - a 0x20-byte stride would put index 13 at 0x1a0,
+  which is empty;
+- the repeated `0x5ffee00000` reference in the descriptor arena: GPU-only
+  memory, 0-byte CPU capture.
+
+So no CPU-visible table contains index 13.  The buffer table is most
+likely in GPU-only memory (like 0x5ffee00000), which cannot be inspected
+from the process.
