@@ -544,8 +544,10 @@ nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
    unsigned n = 0;
    w[n++] = (1ull << 56) | (90ull << 48) | dev->ctx_gpu;   /* MOVE48 r90 */
    w[n++] = (1ull << 56) | (8ull << 48) | dev->fau_gpu;    /* MOVE48 r8 FAU_0 */
-   w[n++] = (1ull << 56) | (24ull << 48) | dev->tsd_gpu;   /* MOVE48 r24 TSD_0 */
-   w[n++] = (1ull << 56) | (16ull << 48) | dev->spd_gpu;   /* MOVE48 r16 SPD_0 */
+   /* PanVK's live RUN_COMPUTE selects SPD_1 and TSD_1 (FAU_0), so bind the
+    * shader program at r18 and the thread storage at r26. */
+   w[n++] = (1ull << 56) | (26ull << 48) | dev->tsd_gpu;   /* MOVE48 r26 TSD_1 */
+   w[n++] = (1ull << 56) | (18ull << 48) | dev->spd_gpu;   /* MOVE48 r18 SPD_1 */
    /* Compute workgroup registers: 1x1x1 workgroup with merging allowed,
     * zero job offset, one workgroup.  RUN_COMPUTE hangs without them. */
    w[n++] = (2ull << 56) | (33ull << 48) | 0x80000000ull;  /* WG_SIZE */
@@ -556,7 +558,7 @@ nula_submit_compute(struct nula_device *dev, struct nula_cmd_buf *cb)
    w[n++] = (2ull << 56) | (38ull << 48) | 1ull;           /* JOB_SIZE_Y */
    w[n++] = (2ull << 56) | (39ull << 48) | 1ull;           /* JOB_SIZE_Z */
    w[n++] = (34ull << 56) | 1ull;                          /* REQ_RESOURCE compute */
-   w[n++] = (4ull << 56);                                  /* RUN_COMPUTE */
+   w[n++] = (4ull << 56) | (1ull << 42) | (1ull << 44);    /* RUN_COMPUTE, SPD/TSD sel 1 */
    w[n++] = (1ull << 56) | (8ull << 48) | dev->sync_gpu;    /* MOVE48 r8 */
    w[n++] = (2ull << 56) | (10ull << 48) | 1ull;            /* MOVE32 r10 */
    w[n++] = (37ull << 56) | (10ull << 32) | (8ull << 40);   /* SYNC_ADD32 */
