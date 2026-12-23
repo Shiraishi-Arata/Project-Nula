@@ -1242,15 +1242,18 @@ fn rendertest() -> io::Result<()> {
             ],
         )
         .map_err(err)?;
-    let run = g
-        .pack(
+    let run = if std::env::var("NULA_RUN_IDVS").is_ok() {
+        g.pack_with_zero_defaults("CS RUN_IDVS", &[]).map_err(err)?
+    } else {
+        g.pack(
             "CS RUN_FULLSCREEN",
             &[
                 ("Flags Override", genxml::Value::Num(0)),
                 ("DCD", genxml::Value::Num(66)),
             ],
         )
-        .map_err(err)?;
+        .map_err(err)?
+    };
 
     let mut stream: Vec<u8> = Vec::new();
     let mut push = |stream: &mut Vec<u8>, ins: [u8; 16]| stream.extend_from_slice(&ins);
@@ -1693,6 +1696,24 @@ fn rendertest() -> io::Result<()> {
     push(&mut stream, move32(60, 1));
     // The reference passes the DCD pointer in r66 (RUN_FULLSCREEN's DCD
     // field is a register number, not an address).
+    if std::env::var("NULA_RUN_IDVS").is_ok() {
+        // Geometry draw: three vertices, one instance, triangle primitive.
+        for (reg, val) in [(33u8, 3u32), (34, 1), (35, 0), (36, 0), (37, 0)] {
+            push(&mut stream, move32(reg, val));
+        }
+        let pf = g
+            .pack_with_zero_defaults(
+                "Primitive Flags",
+                &[
+                    ("Draw mode", genxml::Value::Name("Triangles")),
+                    ("Low Depth Cull", genxml::Value::Num(0)),
+                    ("High Depth Cull", genxml::Value::Num(0)),
+                    ("View mask", genxml::Value::Num(1)),
+                ],
+            )
+            .map_err(err)?;
+        push(&mut stream, move32(56, pf[0]));
+    }
     push(&mut stream, move48(66, dcd_va));
     for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
