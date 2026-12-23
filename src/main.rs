@@ -1076,7 +1076,7 @@ fn rendertest() -> io::Result<()> {
             "CS RUN_FULLSCREEN",
             &[
                 ("Flags Override", genxml::Value::Num(0)),
-                ("DCD", genxml::Value::Num(8)),
+                ("DCD", genxml::Value::Num(66)),
             ],
         )
         .map_err(err)?;
@@ -1150,7 +1150,17 @@ fn rendertest() -> io::Result<()> {
             ],
         )
         .map_err(err)?;
-    for word in &sb {
+    // Reference fullscreen stream: endpoint 7, not 3.
+    let sb_vt = g
+        .pack(
+            "CS SET_SB_ENTRY",
+            &[
+                ("Endpoint entry", genxml::Value::Num(7)),
+                ("Other Entry", genxml::Value::Num(0)),
+            ],
+        )
+        .map_err(err)?;
+    for word in &sb_vt {
         stream.extend_from_slice(&word.to_le_bytes());
     }
     push(&mut stream, move48(66, heap_ctx));
@@ -1263,7 +1273,7 @@ fn rendertest() -> io::Result<()> {
                 ("Layer index enable", genxml::Value::Num(0)),
                 ("Scissor array enable", genxml::Value::Num(0)),
                 ("Position FIFO format", genxml::Value::Num(0)),
-                ("View mask", genxml::Value::Num(0)),
+                ("View mask", genxml::Value::Num(1)),
             ],
         )
         .map_err(err)?;
@@ -1274,6 +1284,9 @@ fn rendertest() -> io::Result<()> {
     // shader.  The reference writes it after RUN, but that only takes effect
     // for the *next* job - the first job needs it before RUN.
     push(&mut stream, move32(60, 1));
+    // The reference passes the DCD pointer in r66 (RUN_FULLSCREEN's DCD
+    // field is a register number, not an address).
+    push(&mut stream, move48(66, dcd_va));
     for word in &run {
         stream.extend_from_slice(&word.to_le_bytes());
     }
