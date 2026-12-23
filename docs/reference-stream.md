@@ -291,3 +291,9 @@ contexts both point at that same ring (COMPUTE has none), so the address is
 right; either the firmware clears entries as it consumes them or the
 pointer is an alias whose writes land elsewhere.  A faster sampling burst
 around a heavy frame is needed to catch an entry.
+
+High-frequency burst: 300 samples of 64 KiB at 5 ms intervals during a 10 s
+glmark run are also all zero (every gzip <= 600 bytes).  So the descriptor
+ring at 0x5fffe19000 never holds CPU-visible entries, even at millisecond
+resolution - the entries are either cleared immediately by the firmware or
+written through a path that does not land in this CPU mapping.
