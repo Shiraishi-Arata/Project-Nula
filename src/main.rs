@@ -1912,6 +1912,29 @@ fn unpack_cmd(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// Disassemble Valhall instruction words: `nula disasm <hex,hex,...>`.
+fn disasm_cmd(args: &[String]) -> io::Result<()> {
+    let a = asm::Assembler::new();
+    for arg in args {
+        for w in arg.split(',') {
+            let word = u64::from_str_radix(w.trim().trim_start_matches("0x"), 16).unwrap_or(0);
+            match a.disassemble(word) {
+                Some((name, variant, fields)) => {
+                    let v = variant.map(|v| format!("/{v}")).unwrap_or_default();
+                    let interesting: Vec<String> = fields
+                        .iter()
+                        .filter(|(_, val)| *val != 0)
+                        .map(|(n, val)| format!("{n}={val}"))
+                        .collect();
+                    println!("{word:016x}: {name}{v} {}", interesting.join(" "));
+                }
+                None => println!("{word:016x}: ???"),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let cmd = env::args().nth(1).unwrap_or_else(|| "probe".to_string());
     let result = match cmd.as_str() {
@@ -1926,6 +1949,10 @@ fn main() {
         "regtest" => regtest(),
         "asmtest" => asmtest(),
         "probe" => probe(),
+        "disasm" => {
+            let args: Vec<String> = env::args().skip(2).collect();
+            disasm_cmd(&args)
+        }
         "unpack" => {
             let args: Vec<String> = env::args().skip(2).collect();
             unpack_cmd(&args)

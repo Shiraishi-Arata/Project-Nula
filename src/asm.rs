@@ -90,6 +90,48 @@ impl Assembler {
 }
 
 impl Assembler {
+    /// Identify and decode one instruction word.  Returns the best match
+    /// (most exact fields), with its field values.
+    pub fn disassemble(
+        &self,
+        word: u64,
+    ) -> Option<(String, Option<String>, Vec<(String, u64)>)> {
+        let mut best: Option<(usize, &crate::isa::InstructionDef)> = None;
+        for def in &self.isa.instructions {
+            if def.since > crate::isa::TARGET_ARCH || crate::isa::TARGET_ARCH > def.until {
+                continue;
+            }
+            let mut exact = 0;
+            let mut ok = true;
+            for f in &def.fields {
+                let Some(want_str) = &f.exact else { continue };
+                let Some(want) = self.field_value(&f.ty, want_str) else {
+                    ok = false;
+                    break;
+                };
+                let mask = if f.width == 64 { u64::MAX } else { (1u64 << f.width) - 1 };
+                if (word >> f.pos) & mask != want {
+                    ok = false;
+                    break;
+                }
+                exact += 1;
+            }
+            if ok && best.map(|(n, _)| exact > n).unwrap_or(true) {
+                best = Some((exact, def));
+            }
+        }
+        let (_, def) = best?;
+        let fields = def
+            .fields
+            .iter()
+            .map(|f| {
+                let mask = if f.width == 64 { u64::MAX } else { (1u64 << f.width) - 1 };
+                (f.name.clone(), (word >> f.pos) & mask)
+            })
+            .collect();
+        Some((def.name.clone(), def.variant.clone(), fields))
+    }
+
     /// Decode one instruction word into (field name, value) pairs, using the
     /// same ISA description as the encoder.
     pub fn decode(
@@ -165,6 +207,17 @@ mod tests {
         assert_eq!(flow, 15);
         let dest_width = fields.iter().find(|(n, _)| n == "dest_width").unwrap().1;
         assert_eq!(dest_width, 3); // dest_width_m::none
+    }
+
+    #[test]
+    fn disassemble_nop_end() {
+        let asm = Assembler::new();
+        let word = asm
+            .encode("NOP", None, &[("flow", Value::Name("end"))])
+            .unwrap();
+        let (name, _, fields) = asm.disassemble(word).unwrap();
+        assert_eq!(name, "NOP");
+        assert_eq!(fields.iter().find(|(n, _)| n == "flow").unwrap().1, 15);
     }
 
     #[test]
