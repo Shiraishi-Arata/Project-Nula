@@ -501,6 +501,10 @@ fn waittest() -> io::Result<()> {
     // GPU-uncached memory: the firmware poll must observe CPU writes.
     let (target_ptr, target_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
     let (done_ptr, done_va) = dev.alloc_map_flags(ps, MEM_UNCACHED_GPU)?;
+    // The firmware compares sync values with "greater than"; the reference
+    // driver initialises every sync object to 1 because the CSG's reference
+    // seqno registers start at 0.
+    unsafe { (done_ptr as *mut u64).write_unaligned(1) };
     unsafe {
         std::ptr::write_bytes(target_ptr, 0, ps);
         std::ptr::write_bytes(done_ptr, 0, ps);
@@ -1114,8 +1118,13 @@ fn rendertest() -> io::Result<()> {
     }
     println!("subqueue ctx 0x{ctx_va:x}, heap desc 0x{hdesc_va:x}");
 
+    for word in &req {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    // Reference init stream: REQ_RESOURCE, MOVE48 r0 = 1, MOVE48 r90 = subqueue
+    // context, SET_SB_ENTRY, MOVE48 r66 = tiler heap context, HEAP_SET.
+    push(&mut stream, move48(0, 1));
     push(&mut stream, move48(90, ctx_va));
-    push(&mut stream, move32(91, 0));
 
     let sb = g
         .pack(
@@ -1129,11 +1138,7 @@ fn rendertest() -> io::Result<()> {
     for word in &sb {
         stream.extend_from_slice(&word.to_le_bytes());
     }
-    for word in &req {
-        stream.extend_from_slice(&word.to_le_bytes());
-    }
     push(&mut stream, move48(66, heap_ctx));
-    push(&mut stream, move32(67, 0));
     let heap_set = g
         .pack("CS HEAP_SET", &[("Address", genxml::Value::Num(66))])
         .map_err(err)?;
