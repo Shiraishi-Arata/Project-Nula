@@ -1042,10 +1042,25 @@ fn rendertest() -> io::Result<()> {
         }
         cache_clean(pos_ptr, ps);
     }
-    let srt_entry = frag::build_resource_descriptor(&g, pos_va, ps as u64, false)
+    // Driver set: the descriptor array SRT_0 entry 0 points at.  PanVK
+    // packs attributes and buffers here (one 32-byte descriptor each), and
+    // marks the SRT entry contains_descriptors=1.  The VS reads no
+    // attributes, so the attribute format is a placeholder.
+    let (ds_ptr, ds_va) = dev.alloc_map(ps)?;
+    let attr_words =
+        frag::build_attribute_descriptor(&g, 0, 0, 16, 0x1000).map_err(err)?;
+    let buf_words =
+        frag::build_buffer_descriptor(&g, pos_va, ps as u32).map_err(err)?;
+    unsafe {
+        std::ptr::write_bytes(ds_ptr, 0, ps);
+        std::ptr::copy_nonoverlapping(attr_words.as_ptr() as *const u8, ds_ptr, 32);
+        std::ptr::copy_nonoverlapping(buf_words.as_ptr() as *const u8, ds_ptr.add(32), 32);
+        cache_clean(ds_ptr, 64);
+    }
+    let srt_entry = frag::build_resource_descriptor(&g, ds_va, 64, true)
         .map_err(err)?;
     let (srt_ptr, srt_va) = write_words(&dev, &srt_entry)?;
-    println!("position buffer 0x{pos_va:x}, vertex SRT 0x{srt_va:x} entry0 -> 0x{pos_va:x}");
+    println!("position buffer 0x{pos_va:x}, driver set 0x{ds_va:x}, vertex SRT 0x{srt_va:x} entry0 -> driver set");
 
     // Tiler context: polygon list, geometry buffer, heap.
     let pl_size = 512 * 1024;
@@ -1624,6 +1639,9 @@ fn rendertest() -> io::Result<()> {
         };
         println!("VT minimal position (LEA_BUF): {:08x?}", pos);
         println!("VT minimal position (FAU abs): {:08x?}", pos_abs);
+        unsafe { cache_invalidate(ds_ptr, 64) };
+        let ds = unsafe { slice::from_raw_parts(ds_ptr as *const u32, 8) };
+        println!("VT minimal driver set: {:08x?}", ds);
         // The IDVS job may run asynchronously; re-check after a delay.
         std::thread::sleep(std::time::Duration::from_millis(1000));
         unsafe { cache_invalidate(pos_ptr, 0x200) };

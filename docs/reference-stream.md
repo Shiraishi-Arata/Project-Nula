@@ -501,3 +501,14 @@ The remaining structural difference is SRT_0 entry 0: PanVK points it at
 a driver set of attribute/buffer descriptors (Resource with
 contains_descriptors=1), while Nula points it directly at a raw buffer.
 IDVS may always read the driver set before scheduling the vertex shader.
+
+## Driver-set SRT structure is not the trigger either
+
+Binding SRT_0 entry 0 as a Resource that points at a driver set
+(contains_descriptors=1, Attribute + Buffer descriptors inside), with
+TSB bound and a full draw, still gives: VT entry completes 472/472,
+neither canary store lands (LEA_BUF or absolute FAU address), the driver
+set page is untouched and the polygon list stays zero.  With the stream
+instructions, context layout, ioctl set, hierarchy mask, SPD and TSD all
+matching PanVK's live values, the remaining difference is not in any
+CPU-visible state we can construct.
