@@ -144,3 +144,34 @@ with unique data at 0x0f40 (`0040f0ef aecbfa01 5f052b94 00000323`) and
 
 This is the block FAU_2 references; the per-slot pattern suggests a
 descriptor array (one entry per 0x200 bytes) rather than plain constants.
+
+## SRT_2 decoded: entry 13 is empty
+
+Reading the 16-entry table at `SRT_2 = 0x5fff9a0944` (16 bytes per entry)
+from the sway dump:
+
+```
+[ 0] 0100005f 00000020 00000000 00000000
+[ 1] 0 ...
+[ 3] ... 00000a00
+[ 4] f0122122 00000019 000ed000 00000000
+[ 8] 000ed000 fec00000 0000005f 00000060   <- contains 0x5ffec00000
+[ 9] 00000900 ... 3b808081
+[11] ... 00000007
+[12] ... e4c00000
+[13] 00000000 00000000 00000000 00000000   <- LEA_BUF index 13
+[15] ... 0091002a                          <- first DCD word follows
+```
+
+Three facts come out of this:
+
+- entry 13 is **all zero**, so `LEA_BUF_IMM`'s `encoded_buffer_table_index = 13`
+  does not index this table;
+- the table interleaves FAU descriptor data (entry 8 holds the FAU constant
+  pointer `0x5ffec00000` we captured) with the DCD that starts right after it
+  (`0x0091002a` is DCD word 0);
+- this region is one descriptor arena, not a homogeneous SRT.
+
+So the position buffer descriptor lives in another table (likely the FAU
+block itself, whose entries repeat every 0x200 bytes), and `r4 = SRT_2` is
+a pointer into the arena rather than the buffer table base.
