@@ -149,3 +149,25 @@ Nula has no SRT/SPD tables at all, and previously wrote the DCD into r8 (FAU_0).
 Without a valid SPD the IDVS/tiler stage cannot run its shader, so the tiler
 publishes no tile descriptor and the fragment job can never complete.  Next
 milestone: build the SRT/FAU/SPD descriptors for the fragment program.
+
+## Reference tiler context, decoded with our own genxml
+
+`nula unpack "Tiler Context"` on the descriptor at IDVS TILER_CTX from the
+sway dump gives:
+
+```
+Polygon List       = 0x20060000fca00
+Hierarchy Mask     = 0xfe
+First provoking vertex = 1
+FB Width / Height  = 0x17 / 0x17   (24x24)
+Heap               = 0x5ffff9b000
+Geometry buffer size = 0x10   (64 KiB)
+Geometry buffer    = 0x5ffff9c  (address >> 12)
+Private state.Word0 = 1
+```
+
+The `Polygon List` field decodes to an address far outside the GPU VA space,
+so our Tiler Context layout is wrong somewhere around words 0:1 - the
+reference packs something else there (the value looks like an offset plus a
+flags word rather than a plain 64-bit address).  Heap, geometry buffer and
+private state all decode to sane values, and match what Nula stores.
